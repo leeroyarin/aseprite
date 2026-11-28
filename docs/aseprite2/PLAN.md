@@ -88,6 +88,7 @@ AI agent ──MCP stdio──> tools/aseprite2-mcp (Node/TS)
 - Preview a mesh at the selected sprite resolution with an orthographic camera and fixed lighting. Select and trim imported clips or author whole-model movement, rotation, and scale keys.
 - Bake one pose or a timed sequence to a new RGB sprite or append to a matching RGB sprite. Use the existing frame duration, layer, cel, tag, and undo APIs.
 - Keep the native GLB loader and rasterizer independent of the Lua bridge and the Six Surfaces projection.
+- Bring the adjustable 2–8 shade lighting option to Six Surface Studio's Diffuse preview and render. Keep smooth lighting as the default; leave Normal and Depth maps unaffected. Store the control with the studio preferences.
 
 ### Verification
 - `cmake --build build` after each C++ phase.

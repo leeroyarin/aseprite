@@ -535,6 +535,8 @@ powershell -File tools\start-aseprite2.ps1
 
 - [x] **Phase 7** Easymetric Model Studio — GLB preview, lighting, motion keys, clips,
   and sprite baking implemented. Linux build and native tests passed. Windows verification pending.
+- [x] **Six Surface Studio shades** — optional 2–8 shade Diffuse lighting in preview and
+  baked output; smooth default. Studio preference persists across sessions.
 
 ## Open questions for user (defaults applied meanwhile)
 1. Port 8765 OK? (default yes)
@@ -549,6 +551,16 @@ powershell -File tools\start-aseprite2.ps1
 - `build/bin/data/extensions/aseprite2-bridge` mirrored from `data/extensions/aseprite2-bridge` so dev runs immediately find it.
 
 ## Log (newest first)
+- 2026-11-29 — Codex (GPT-6): Added the existing Model Studio style 2–8 shade
+  lighting control to Easymetric Six Surface Studio. The Shades checkbox and
+  count field affect the lit Diffuse preview and `Iso_Diffuse` render; smooth
+  lighting remains the default. The studio stores this as an app preference,
+  shared across sprites, and leaves Normal and Depth output unchanged. Added
+  `previewStats` shade override for headless checks. Windows MSVC build passed;
+  `tests/run_all.py --no-ui` passed 9 Lua suites (198 assertions) and 3 goldens;
+  focused Six Surface UI test passed 7/7, including a baked two-shade layer.
+  Full UI suite, installed app, and remote branch were not changed.
+
 - 2026-11-28 — Codex (GPT-6): Pulled `origin/Aseprite-2.0` feature commit
   `8ae95f236` (Model Studio pixel-art shading and silhouette outline) into the
   main Windows checkout. Local handoff commit `0e1fc79e2` had diverged; resolved

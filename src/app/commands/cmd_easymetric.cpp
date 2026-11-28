@@ -4588,7 +4588,8 @@ static Render3DResult compute3DPreviewMulti(
   bool addOutline,
   bool allowCutouts,
   const std::array<PanelGridSettings, kFaceCount>* grids,
-  bool tintCutouts)
+  bool tintCutouts,
+  int shadeLevels = 0)
 {
   Render3DResult res;
 
@@ -4972,6 +4973,15 @@ static Render3DResult compute3DPreviewMulti(
 
       const float ndotl = std::max(0.0f, cnx * Lx + (-cny) * Ly + cnz * Lz);
       const float shade = std::clamp(0.84f + ndotl * 0.16f, 0.84f, 1.0f);
+      // Quantize illumination, not texture colors. A painted texel keeps its
+      // hue and can receive one of N light levels, as in Model Studio.
+      float pixelShade = shade;
+      if (shadeLevels >= 2 && shadeLevels <= 8) {
+        const float perceptual = std::pow(ndotl, 1.0f / 2.2f);
+        const float band = std::round(perceptual * float(shadeLevels - 1)) /
+                           float(shadeLevels - 1);
+        pixelShade = 0.55f + std::pow(band, 2.2f) * 0.45f;
+      }
 
       switch (renderStyle) {
         case kRenderTexturedFlat:
@@ -4981,7 +4991,8 @@ static Render3DResult compute3DPreviewMulti(
           break;
         case kRenderColoredFaces: {
           const auto& spec = kFaceSpecs[face];
-          const float fShade = std::clamp(0.75f + ndotl * 0.25f, 0.75f, 1.0f);
+          const float fShade = shadeLevels >= 2 ? pixelShade :
+                                 std::clamp(0.75f + ndotl * 0.25f, 0.75f, 1.0f);
           diffRow[px] = doc::rgba(clampByte(spec.r * fShade),
                                   clampByte(spec.g * fShade),
                                   clampByte(spec.b * fShade), 255);
@@ -5003,17 +5014,17 @@ static Render3DResult compute3DPreviewMulti(
             diffRow[px] = doc::rgba(14, 165, 233, 255);
           }
           else {
-            diffRow[px] = doc::rgba(clampByte(doc::rgba_getr(texCol) * shade * 0.75f),
-                                    clampByte(doc::rgba_getg(texCol) * shade * 0.75f),
-                                    clampByte(doc::rgba_getb(texCol) * shade * 0.75f), 255);
+            diffRow[px] = doc::rgba(clampByte(doc::rgba_getr(texCol) * pixelShade * 0.75f),
+                                    clampByte(doc::rgba_getg(texCol) * pixelShade * 0.75f),
+                                    clampByte(doc::rgba_getb(texCol) * pixelShade * 0.75f), 255);
           }
           break;
         }
         case kRenderTexturedLit:
         default:
-          diffRow[px] = doc::rgba(clampByte(doc::rgba_getr(texCol) * shade),
-                                  clampByte(doc::rgba_getg(texCol) * shade),
-                                  clampByte(doc::rgba_getb(texCol) * shade), 255);
+          diffRow[px] = doc::rgba(clampByte(doc::rgba_getr(texCol) * pixelShade),
+                                  clampByte(doc::rgba_getg(texCol) * pixelShade),
+                                  clampByte(doc::rgba_getb(texCol) * pixelShade), 255);
           break;
       }
       // Per-panel grid (G2): overlay on the Diffuse map only.
@@ -5113,12 +5124,13 @@ static Render3DResult compute3DPreviewImages(
   // hit face on the Diffuse map only.
   const std::array<PanelGridSettings, kFaceCount>* grids = nullptr,
   // Show the voxels Cutouts removes in magenta instead of dropping them.
-  bool tintCutouts = false)
+  bool tintCutouts = false,
+  int shadeLevels = 0)
 {
   PreviewObject one;
   one.data = &data;
   return compute3DPreviewMulti({ one }, yawDeg, pitchDeg, pivX, pivY, pivZ, renderStyle,
-                               addOutline, allowCutouts, grids, tintCutouts);
+                               addOutline, allowCutouts, grids, tintCutouts, shadeLevels);
 }
 
 // Six-surface data of every visible object with something painted, placed
@@ -7022,6 +7034,8 @@ public:
     s["autoAlign"] = Preferences::instance().easymetric.autoAlign();
     s["autoAlignLimit"] = Preferences::instance().easymetric.autoAlignLimit();
     s["showCutouts"] = Preferences::instance().easymetric.showCutouts();
+    s["shadesEnabled"] = Preferences::instance().easymetric.shadesEnabled();
+    s["shades"] = std::clamp(Preferences::instance().easymetric.shades(), 2, 8);
     s["lastAlign"] = m_lastAlign;
     s["previewCutoutPx"] = m_lastCutoutPx;
     if (m_previewWidget)
@@ -8645,6 +8659,35 @@ private:
     mapRow->addChild(m_renderTypeCombo);
     m_fieldsBox->addChild(mapRow);
 
+    auto& epref = Preferences::instance().easymetric;
+    // Quantize the Diffuse lighting without changing painted texture colors.
+    // The preference survives closing the studio and defaults to smooth output.
+    auto* shadesRow = new ui::HBox;
+    shadesRow->setChildSpacing(4 * s);
+    m_shadesCheck = new ui::CheckBox(Strings::easymetric_model_shades());
+    m_shadesCheck->setSelected(epref.shadesEnabled());
+    m_shadesField = new NumberField(2, 8, std::clamp(epref.shades(), 2, 8));
+    auto* applyShades = new ui::Button(Strings::easymetric_model_apply());
+    shadesRow->addChild(m_shadesCheck);
+    shadesRow->addChild(new ui::Label(Strings::easymetric_model_shades_count()));
+    shadesRow->addChild(m_shadesField);
+    shadesRow->addChild(applyShades);
+    m_fieldsBox->addChild(shadesRow);
+    m_shadesCheck->Click.connect([this] {
+      Preferences::instance().easymetric.shadesEnabled(m_shadesCheck->isSelected());
+      pollAndRender(true);
+    });
+    const auto applyShadeCount = [this] {
+      const int count = std::clamp(m_shadesField->getValue(), 2, 8);
+      m_shadesField->setValue(count);
+      Preferences::instance().easymetric.shades(count);
+      Preferences::instance().easymetric.shadesEnabled(true);
+      m_shadesCheck->setSelected(true);
+      pollAndRender(true);
+    };
+    applyShades->Click.connect(applyShadeCount);
+    m_shadesField->Enter.connect(applyShadeCount);
+
     // Row 5: Stroke Outline + Cutouts.
     // (2026-11-17, Arin: removed from Fields because they duplicate other
     // controls or have no effect in the studio: Sym X / Sym Y / Center Sym
@@ -8666,7 +8709,6 @@ private:
     // Auto-align (persisted in the [easymetric] preferences section).
     auto* alignRow = new ui::HBox;
     alignRow->setChildSpacing(4 * s);
-    auto& epref = Preferences::instance().easymetric;
     m_autoAlignCheck = new ui::CheckBox("Auto-align views");
     m_autoAlignCheck->setSelected(epref.autoAlign());
     m_autoAlignCheck->Click.connect(
@@ -9507,6 +9549,9 @@ private:
     const int pivY = m_pivYSlider->getValue();
     const int pivZ = m_pivZSlider->getValue();
     const int renderStyle = std::max(0, m_renderTypeCombo->getSelectedItemIndex());
+    const auto& shadePrefs = Preferences::instance().easymetric;
+    const int shadeLevels = shadePrefs.shadesEnabled() ?
+                              std::clamp(shadePrefs.shades(), 2, 8) : 0;
     const bool addOutline = m_strokeCheck->isSelected();
     const bool allowCutouts = m_cutoutCheck->isSelected();
     const bool tintCutouts = Preferences::instance().easymetric.showCutouts();
@@ -9525,6 +9570,7 @@ private:
     mix(uint64_t(pivY));
     mix(uint64_t(pivZ));
     mix(uint64_t(renderStyle));
+    mix(uint64_t(shadeLevels));
     mix(uint64_t(addOutline ? 1 : 0));
     mix(uint64_t(allowCutouts ? 1 : 0));
     mix(uint64_t(tintCutouts ? 1 : 0));
@@ -9629,7 +9675,7 @@ private:
     render3DModel(data, yawDeg, pitchDeg, pivX, pivY, pivZ,
                   renderStyle, addOutline, allowCutouts,
                   showDiff, showNorm, showDept, &effGrids, tintCutouts,
-                  composite ? &comp.objects : nullptr);
+                  composite ? &comp.objects : nullptr, shadeLevels);
     if (composite) {
       m_lastObjHitKeys = comp.keys;
       rebuildOverlay(data, comp);
@@ -10773,13 +10819,15 @@ private:
                      bool showDept,
                      const std::array<PanelGridSettings, kFaceCount>* grids = nullptr,
                      bool tintCutouts = false,
-                     const std::vector<PreviewObject>* composite = nullptr)
+                     const std::vector<PreviewObject>* composite = nullptr,
+                     int shadeLevels = 0)
   {
     Render3DResult res =
       composite ? compute3DPreviewMulti(*composite, yawDeg, pitchDeg, pivX, pivY, pivZ,
-                                        renderStyle, addOutline, allowCutouts, grids, tintCutouts)
+                                        renderStyle, addOutline, allowCutouts, grids, tintCutouts,
+                                        shadeLevels)
                 : compute3DPreviewImages(data, yawDeg, pitchDeg, pivX, pivY, pivZ, renderStyle,
-                                         addOutline, allowCutouts, grids, tintCutouts);
+                                         addOutline, allowCutouts, grids, tintCutouts, shadeLevels);
     m_lastCutoutPx = res.cutoutPx;
     m_lastObjHitPx = res.objHitPx;
     m_lastDiffImg = res.diffImg;
@@ -11056,6 +11104,8 @@ private:
   ui::CheckBox* m_mapNormalCheck = nullptr;
   ui::CheckBox* m_mapDepthCheck = nullptr;
   ui::ComboBox* m_renderTypeCombo = nullptr;
+  ui::CheckBox* m_shadesCheck = nullptr;
+  NumberField* m_shadesField = nullptr;
   ui::Label* m_zoomLabel = nullptr;
   ui::CheckBox* m_strokeCheck = nullptr;
   ui::CheckBox* m_cutoutCheck = nullptr;
@@ -11471,10 +11521,13 @@ protected:
         return;
       }
       if (action == "previewStats") {
-        // Params: yaw, pitch, out. Renders the preview headless (every
+        // Params: yaw, pitch, shades (0=smooth, 2..8=banded), out. Renders the preview headless (every
         // visible object when there are object groups) and reports the
         // screen pixels each object won: {"objects":[{"key","px"}],...}.
         const int yaw = geti("yaw", 45), pitch = geti("pitch", 30);
+        const int shadeLevels = geti("shades", 0);
+        if (shadeLevels != 0 && (shadeLevels < 2 || shadeLevels > 8))
+          throw std::runtime_error("Shades must be 0 (smooth) or 2-8");
         Render3DResult res;
         std::vector<std::string> keys;
         using clk = std::chrono::steady_clock;
@@ -11485,14 +11538,15 @@ protected:
           buildCompositeInput(doc, doc::frame_t(0), true, nullptr, std::string(), nullptr, in);
           t1 = clk::now();
           res = compute3DPreviewMulti(in.objects, yaw, pitch, 50, 50, 50, 0, true, true, nullptr,
-                                      false);
+                                      false, shadeLevels);
           keys = in.keys;
         }
         else {
           SixSurfaceData data;
           extractSixSurfaces(doc, doc::frame_t(0), data, true);
           t1 = clk::now();
-          res = compute3DPreviewImages(data, yaw, pitch, 50, 50, 50, 0, true, true);
+          res = compute3DPreviewImages(data, yaw, pitch, 50, 50, 50, 0, true, true, nullptr,
+                                       false, shadeLevels);
           keys = { std::string() };
         }
         const auto t2 = clk::now();
@@ -11526,6 +11580,7 @@ protected:
                                                 { "outW", res.outW },
                                                 { "outH", res.outH },
                                                 { "cutoutPx", res.cutoutPx },
+                                                { "shades", shadeLevels },
                                                 { "extractMs", ms(t1 - t0) },
                                                 { "renderMs", ms(t2 - t1) },
                                                 { "volumeMs", res.volumeMs },

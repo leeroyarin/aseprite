@@ -7,7 +7,7 @@ EXE = os.path.join(REPO, "build", "bin", "aseprite.exe")
 SUITES = ["easymetric_test.lua", "easymetric_adversarial_stress.lua", "easymetric_four_requirements_test.lua",
           "easymetric_texture_layer_panel_bugs.lua", "easymetric_depth_sculpt_test.lua",
           "easymetric_studio_tools_test.lua", "easymetric_symmetric_fallback_test.lua",
-          "easymetric_objects_test.lua"]
+          "easymetric_objects_test.lua", "easymetric_shades_test.lua"]
 failed = False
 user = tempfile.mkdtemp(prefix="asehl_")
 os.makedirs(os.path.join(user, "extensions", "pixellab"), exist_ok=True)
