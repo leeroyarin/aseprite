@@ -67,6 +67,16 @@ void SimpleRenderer::setPreviewImage(const doc::Layer* layer,
   m_render.setPreviewImage(layer, frame, image, tileset, pos, blendMode);
 }
 
+void SimpleRenderer::addPreviewImage(const doc::Layer* layer,
+                                     const doc::frame_t frame,
+                                     const doc::Image* image,
+                                     const doc::Tileset* tileset,
+                                     const gfx::Point& pos,
+                                     const doc::BlendMode blendMode)
+{
+  m_render.addPreviewImage(layer, frame, image, tileset, pos, blendMode);
+}
+
 void SimpleRenderer::removePreviewImage()
 {
   m_render.removePreviewImage();

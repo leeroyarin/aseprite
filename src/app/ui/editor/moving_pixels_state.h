@@ -103,6 +103,7 @@ private:
 
   bool isActiveDocument() const;
   bool isActiveEditor() const;
+  bool isTargetLocked() const;
 
   void removeAsEditorObserver();
   void removePixelsMovement();

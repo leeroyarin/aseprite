@@ -31,6 +31,7 @@
 #include "app/ui_context.h"
 #include "app/util/cel_ops.h"
 #include "app/util/expand_cel_canvas.h"
+#include "app/util/layer_utils.h"
 #include "app/util/new_image_from_mask.h"
 #include "app/util/tiled_mode.h"
 #include "base/pi.h"
@@ -337,11 +338,11 @@ void PixelsMovement::cutMask()
 
   {
     ContextWriter writer(m_reader, 1000);
-    if (writer.cel()) {
-      clear_mask_from_cel(m_tx, writer.cel(), m_site.tilemapMode(), m_site.tilesetMode());
+    if (m_site.cel() && m_site.layer() && m_site.layer()->canEditPixels()) {
+      clear_mask_from_cel(m_tx, m_site.cel(), m_site.tilemapMode(), m_site.tilesetMode());
 
       // Do not trim here so we don't lost the information about all
-      // linked cels related to "writer.cel()"
+      // linked cels related to "m_site.cel()"
     }
   }
 
@@ -1455,7 +1456,7 @@ CelList PixelsMovement::getEditableCels()
   CelList cels;
 
   if (editMultipleCels()) {
-    cels = m_site.selectedUniqueCelsToEditPixels();
+    cels = get_unique_cels_to_edit_pixels_expanded(m_site.sprite(), m_site.range());
   }
   else {
     // TODO This case is used in paste too, where the cel() can be

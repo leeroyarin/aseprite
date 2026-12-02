@@ -12,9 +12,11 @@
 #include "app/ui/status_bar.h"
 #include "doc/layer.h"
 #include "doc/layer_tilemap.h"
+#include "doc/selected_layers.h"
 #include "doc/sprite.h"
 #include "doc/tilesets.h"
 #include "fmt/format.h"
+#include "view/cels.h"
 #include <memory>
 
 namespace app {
@@ -53,6 +55,44 @@ std::string get_layer_path(const Layer* layer)
     path.insert(0, layer->name());
   }
   return path;
+}
+
+void expand_range_groups(const doc::Sprite* sprite, view::RealRange& range)
+{
+  if (!sprite || !range.convertToCels(sprite))
+    return;
+
+  const doc::SelectedLayers baseLayers = range.selectedLayers();
+  doc::SelectedLayers extraChildren;
+  for (doc::Layer* l : baseLayers) {
+    if (l && l->isGroup()) {
+      doc::LayerList childrenList;
+      static_cast<doc::LayerGroup*>(l)->allLayers(childrenList);
+
+      bool hasSelectedDescendant = false;
+      for (doc::Layer* child : childrenList) {
+        if (baseLayers.contains(child)) {
+          hasSelectedDescendant = true;
+          break;
+        }
+      }
+
+      if (!hasSelectedDescendant) {
+        for (doc::Layer* child : childrenList)
+          extraChildren.insert(child);
+      }
+    }
+  }
+  if (!extraChildren.empty())
+    range.selectLayers(extraChildren);
+}
+
+doc::CelList get_unique_cels_to_edit_pixels_expanded(const doc::Sprite* sprite,
+                                                     const view::RealRange& range)
+{
+  view::RealRange expanded = range;
+  expand_range_groups(sprite, expanded);
+  return view::get_unique_cels_to_edit_pixels(sprite, expanded);
 }
 
 } // namespace app

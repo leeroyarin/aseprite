@@ -68,10 +68,13 @@ StateWithWheelBehavior::StateWithWheelBehavior()
 {
 }
 
-bool StateWithWheelBehavior::onMouseWheel(Editor* editor, MouseMessage* msg)
+WheelAction StateWithWheelBehavior::resolveWheelAction(Editor* editor,
+                                                       const MouseMessage* msg,
+                                                       gfx::Point& delta,
+                                                       double& dz) const
 {
-  gfx::Point delta = msg->wheelDelta();
-  double dz = delta.x + delta.y;
+  delta = msg->wheelDelta();
+  dz = delta.x + delta.y;
   WheelAction wheelAction = WheelAction::None;
 
   if (tools::Tool* quickTool = App::instance()->activeToolManager()->quickTool();
@@ -142,6 +145,14 @@ bool StateWithWheelBehavior::onMouseWheel(Editor* editor, MouseMessage* msg)
         wheelAction = WheelAction::VScroll;
     }
   }
+  return wheelAction;
+}
+
+bool StateWithWheelBehavior::onMouseWheel(Editor* editor, MouseMessage* msg)
+{
+  gfx::Point delta;
+  double dz = 0.0;
+  const WheelAction wheelAction = resolveWheelAction(editor, msg, delta, dz);
 
   processWheelAction(editor,
                      wheelAction,

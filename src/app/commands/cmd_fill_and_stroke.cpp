@@ -20,10 +20,14 @@
 #include "app/tx.h"
 #include "app/ui/editor/editor.h"
 #include "app/util/expand_cel_canvas.h"
+#include "app/util/layer_utils.h"
 #include "doc/algorithm/fill_selection.h"
 #include "doc/algorithm/stroke_selection.h"
+#include "doc/cel.h"
 #include "doc/layer.h"
 #include "doc/mask.h"
+#include "doc/object.h"
+#include "doc/sprite.h"
 
 namespace app {
 
@@ -58,6 +62,17 @@ bool FillCommand::onEnabled(Context* ctx)
   if (editor && editor->isMovingPixels()) {
     return true;
   }
+  if (ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable)) {
+    const Site site = ctx->activeSite();
+    if (site.sprite() && site.range().enabled()) {
+      view::RealRange range = site.range();
+      expand_range_groups(site.sprite(), range);
+      for (doc::Layer* lay : range.selectedLayers()) {
+        if (lay && lay->isImage() && lay->canEditPixels())
+          return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -67,32 +82,32 @@ void FillCommand::onExecute(Context* ctx)
   const Site& site = writer.site();
   Doc* doc = site.document();
   Sprite* sprite = site.sprite();
-  Layer* layer = site.layer();
-  Mask* mask = doc->mask();
-  if (!doc || !sprite || !layer || !layer->isImage() ||
-      layer->isSmartObject() || !layer->canEditPixels() ||
-      !mask || !doc->isMaskVisible())
+  Mask* mask = doc ? doc->mask() : nullptr;
+  if (!doc || !sprite || !mask || !doc->isMaskVisible())
     return;
 
   Preferences& pref = Preferences::instance();
-  doc::color_t color;
-  if (site.tilemapMode() == TilemapMode::Tiles)
-    color = pref.colorBar.fgTile();
-  else
-    color = color_utils::color_for_layer(pref.colorBar.fgColor(), layer);
+  auto runOnLayer = [&](Tx& tx, const Site& targetSite, doc::Layer* targetLayer) {
+    doc::color_t color;
+    if (targetSite.tilemapMode() == TilemapMode::Tiles)
+      color = pref.colorBar.fgTile();
+    else
+      color = color_utils::color_for_layer(pref.colorBar.fgColor(), targetLayer);
 
-  {
-    Tx tx(writer, Strings::commands_Fill());
+    doc::ObjectId celId = doc::NullId;
     {
-      ExpandCelCanvas expand(site, layer, TiledMode::NONE, tx, ExpandCelCanvas::None);
+      ExpandCelCanvas expand(targetSite, targetLayer, TiledMode::NONE, tx, ExpandCelCanvas::None);
 
       gfx::Region rgn(sprite->bounds() | mask->bounds());
       expand.validateDestCanvas(rgn);
 
-      gfx::Rect imageBounds(expand.getCel()->position(), expand.getDestCanvas()->size());
-      doc::Grid grid = site.grid();
+      if (const doc::Cel* cel = expand.getCel())
+        celId = cel->id();
 
-      if (site.tilemapMode() == TilemapMode::Tiles)
+      gfx::Rect imageBounds(expand.getCel()->position(), expand.getDestCanvas()->size());
+      doc::Grid grid = targetSite.grid();
+
+      if (targetSite.tilemapMode() == TilemapMode::Tiles)
         imageBounds = grid.tileToCanvas(imageBounds);
 
       if (m_type == Stroke) {
@@ -101,7 +116,7 @@ void FillCommand::onExecute(Context* ctx)
           imageBounds,
           mask,
           color,
-          (site.tilemapMode() == TilemapMode::Tiles ? &grid : nullptr));
+          (targetSite.tilemapMode() == TilemapMode::Tiles ? &grid : nullptr));
       }
       else {
         doc::algorithm::fill_selection(
@@ -109,17 +124,43 @@ void FillCommand::onExecute(Context* ctx)
           imageBounds,
           mask,
           color,
-          (site.tilemapMode() == TilemapMode::Tiles ? &grid : nullptr));
+          (targetSite.tilemapMode() == TilemapMode::Tiles ? &grid : nullptr));
       }
 
       expand.commit();
     }
 
-    // If the cel wasn't deleted by cmd::ClearMask, we trim it.
-    Cel* cel = ctx->activeSite().cel();
-    if (site.shouldTrimCel(cel))
-      tx(new cmd::TrimCel(cel));
+    doc::Cel* afterCel = (celId != doc::NullId ? doc::get<doc::Cel>(celId) : targetSite.cel());
+    if (afterCel && targetSite.shouldTrimCel(afterCel))
+      tx(new cmd::TrimCel(afterCel));
+  };
 
+  const std::string cmdTitle = (m_type == Stroke ? Strings::commands_Stroke() :
+                                                   Strings::commands_Fill());
+
+  if (site.range().enabled()) {
+    doc::CelList cels = get_unique_cels_to_edit_pixels_expanded(sprite, site.range());
+    if (cels.empty())
+      return;
+
+    Tx tx(writer, cmdTitle);
+    for (doc::Cel* cel : cels) {
+      Site celSite = site;
+      celSite.layer(cel->layer());
+      celSite.frame(cel->frame());
+      if (!cel->layer()->isTilemap())
+        celSite.tilemapMode(TilemapMode::Pixels);
+      runOnLayer(tx, celSite, cel->layer());
+    }
+    tx.commit();
+  }
+  else {
+    Layer* layer = site.layer();
+    if (!layer || !layer->isImage() || layer->isSmartObject() || !layer->canEditPixels())
+      return;
+
+    Tx tx(writer, cmdTitle);
+    runOnLayer(tx, site, layer);
     tx.commit();
   }
 

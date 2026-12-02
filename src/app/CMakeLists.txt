@@ -647,6 +647,7 @@ target_sources(app-lib PRIVATE
   ui/editor/moving_pixels_state.cpp
   ui/editor/moving_selection_state.cpp
   ui/editor/moving_slice_state.cpp
+  ui/editor/moving_smart_object_state.cpp
   ui/editor/moving_symmetry_state.cpp
   ui/editor/navigate_state.cpp
   ui/editor/pivot_helpers.cpp

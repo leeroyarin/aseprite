@@ -14,13 +14,10 @@
 #include "app/app.h"
 #include "app/app_menus.h"
 #include "app/color_picker.h"
-#include "app/cmd/set_user_data.h"
-#include "app/console.h"
-#include "app/context_access.h"
-#include "app/tx.h"
 #include "app/commands/cmd_eyedropper.h"
 #include "app/commands/commands.h"
 #include "app/commands/params.h"
+#include "app/context_access.h"
 #include "app/doc_range.h"
 #include "app/i18n/strings.h"
 #include "app/ini_file.h"
@@ -41,6 +38,7 @@
 #include "app/ui/editor/moving_pixels_state.h"
 #include "app/ui/editor/moving_selection_state.h"
 #include "app/ui/editor/moving_slice_state.h"
+#include "app/ui/editor/moving_smart_object_state.h"
 #include "app/ui/editor/moving_symmetry_state.h"
 #include "app/ui/editor/pivot_helpers.h"
 #include "app/ui/editor/pixels_movement.h"
@@ -53,6 +51,7 @@
 #include "app/ui/main_window.h"
 #include "app/ui/skin/skin_theme.h"
 #include "app/ui/status_bar.h"
+#include "app/ui/timeline/timeline.h"
 #include "app/ui_context.h"
 #include "app/util/layer_utils.h"
 #include "app/util/new_image_from_mask.h"
@@ -159,19 +158,41 @@ gfx::Rect StandbyState::smartHandleBounds(Editor* editor, SmartHandle handle)
 {
   const auto* layer = editor->layer();
   if (!editor->isActive() || isEasymetricPanelEditor(editor) || !layer ||
-      !layer->isSmartObject() || !layer->isEditable() || editor->document()->isReadOnly() ||
-      (!editor->getCurrentEditorInk() || !editor->getCurrentEditorInk()->isCelMovement()))
+      !layer->isSmartObject() || !layer->isVisibleHierarchy() ||
+      !layer->isEditableHierarchy() || !layer->isMovable() ||
+      editor->document()->isReadOnly() ||
+      (!editor->getCurrentEditorInk() || !editor->getCurrentEditorInk()->isCelMovement())) {
     return {};
-  const auto* cel = static_cast<const doc::LayerSmartObject*>(layer)->cel(editor->frame());
+  }
+  const auto* smart = static_cast<const doc::LayerSmartObject*>(layer);
+  const auto* cel = smart->cel(editor->frame());
   if (!cel)
     return {};
-  const auto bounds = editor->editorToScreen(cel->bounds());
+
+  gfx::Rect celBounds = cel->bounds();
+  if (const auto* movingSmart =
+        dynamic_cast<const MovingSmartObjectState*>(editor->getState().get())) {
+    if (movingSmart->smartLayerId() == layer->id() &&
+        movingSmart->smartFrame() == editor->frame() &&
+        !movingSmart->previewBounds().isEmpty()) {
+      celBounds = movingSmart->previewBounds();
+    }
+  }
+  else if (const auto* movingCel =
+             dynamic_cast<const MovingCelState*>(editor->getState().get())) {
+    gfx::Rect previewBounds;
+    if (movingCel->smartPreviewBounds(layer->id(), editor->frame(), previewBounds))
+      celBounds = previewBounds;
+  }
+  celBounds.offset(editor->mainTilePosition());
+
+  const auto bounds = editor->editorToScreen(celBounds);
   if (handle == SmartHandle::Move)
     return bounds;
   const int size = 9 * guiscale();
-  const auto point = handle == SmartHandle::Rotate ?
-    gfx::Point(bounds.center().x, bounds.y - size * 2) :
-    gfx::Point(bounds.x + bounds.w, bounds.y + bounds.h);
+  const auto point = (handle == SmartHandle::Rotate ?
+                        gfx::Point(bounds.center().x, bounds.y - size * 2) :
+                        gfx::Point(bounds.x + bounds.w, bounds.y + bounds.h));
   return gfx::Rect(point.x - size / 2, point.y - size / 2, size, size);
 }
 
@@ -223,13 +244,22 @@ bool StandbyState::onMouseDown(Editor* editor, MouseMessage* msg)
     return true;
 
   if (layer && msg->left()) {
+    const Timeline* timeline = App::instance()->timeline();
+    const bool rangeEnabled = (timeline && timeline->isVisible() &&
+                               timeline->realRange().enabled());
     for (auto handle : { SmartHandle::Rotate, SmartHandle::Scale, SmartHandle::Move }) {
+      if (handle == SmartHandle::Move && rangeEnabled)
+        continue;
       if (smartHandleBounds(editor, handle).contains(msg->position())) {
-        m_smartHandle = handle;
-        m_smartLayer = layer->id();
-        m_smartFrame = editor->frame();
-        m_smartStart = editor->screenToEditorF(msg->position());
-        editor->captureMouse();
+        try {
+          auto* smart = static_cast<doc::LayerSmartObject*>(layer);
+          editor->setState(
+            EditorStatePtr(new MovingSmartObjectState(editor, msg, handle, smart)));
+        }
+        catch (const LockedDocException&) {
+          StatusBar::instance()->showTip(1000,
+                                         Strings::statusbar_tips_recovery_task_using_sprite());
+        }
         return true;
       }
     }
@@ -293,28 +323,41 @@ bool StandbyState::onMouseDown(Editor* editor, MouseMessage* msg)
     }
 
     if (layer) {
-      // TODO we should be able to move the `Background' with tiled mode
-      if (layer->isBackground()) {
-        StatusBar::instance()->showTip(1000, Strings::statusbar_tips_cannot_move_bg_layer());
-      }
-      else if (!layer->isVisibleHierarchy()) {
-        StatusBar::instance()->showTip(1000,
-                                       Strings::statusbar_tips_layer_x_is_hidden(layer->name()));
-      }
-      else if (!layer->isMovable() || !layer->isEditableHierarchy()) {
-        StatusBar::instance()->showTip(1000, Strings::statusbar_tips_layer_locked(layer->name()));
-      }
-      else {
+      const Timeline* timeline = App::instance()->timeline();
+      const bool rangeEnabled = (timeline && timeline->isVisible() &&
+                                 timeline->realRange().enabled());
+
+      auto showActiveLayerError = [&]() {
+        // TODO we should be able to move the `Background' with tiled mode
+        if (layer->isBackground()) {
+          StatusBar::instance()->showTip(1000, Strings::statusbar_tips_cannot_move_bg_layer());
+        }
+        else if (!layer->isVisibleHierarchy()) {
+          StatusBar::instance()->showTip(
+            1000, Strings::statusbar_tips_layer_x_is_hidden(layer->name()));
+        }
+        else if (!layer->isMovable() || !layer->isEditableHierarchy()) {
+          StatusBar::instance()->showTip(
+            1000, Strings::statusbar_tips_layer_locked(layer->name()));
+        }
+        else {
+          StatusBar::instance()->showTip(1000, Strings::statusbar_tips_nothing_to_move());
+        }
+      };
+
+      if (rangeEnabled) {
         MovingCelCollect collect(editor, layer);
         if (collect.empty()) {
-          StatusBar::instance()->showTip(1000, Strings::statusbar_tips_nothing_to_move());
+          showActiveLayerError();
         }
         else {
           try {
             // Change to MovingCelState
             HandleType handle = MovePixelsHandle;
-            if (resizeCelBounds(editor).contains(msg->position()))
+            if (layer->isVisibleHierarchy() && layer->isEditableHierarchy() &&
+                layer->isMovable() && resizeCelBounds(editor).contains(msg->position())) {
               handle = ScaleSEHandle;
+            }
 
             MovingCelState* newState = new MovingCelState(editor, msg, handle, collect);
             editor->setState(EditorStatePtr(newState));
@@ -323,6 +366,34 @@ bool StandbyState::onMouseDown(Editor* editor, MouseMessage* msg)
             // TODO break the background task that is locking this sprite
             StatusBar::instance()->showTip(1000,
                                            Strings::statusbar_tips_recovery_task_using_sprite());
+          }
+        }
+      }
+      else {
+        if (layer->isBackground() || !layer->isVisibleHierarchy() ||
+            !layer->isMovable() || !layer->isEditableHierarchy()) {
+          showActiveLayerError();
+        }
+        else {
+          MovingCelCollect collect(editor, layer);
+          if (collect.empty()) {
+            StatusBar::instance()->showTip(1000, Strings::statusbar_tips_nothing_to_move());
+          }
+          else {
+            try {
+              // Change to MovingCelState
+              HandleType handle = MovePixelsHandle;
+              if (resizeCelBounds(editor).contains(msg->position()))
+                handle = ScaleSEHandle;
+
+              MovingCelState* newState = new MovingCelState(editor, msg, handle, collect);
+              editor->setState(EditorStatePtr(newState));
+            }
+            catch (const LockedDocException&) {
+              // TODO break the background task that is locking this sprite
+              StatusBar::instance()->showTip(1000,
+                                             Strings::statusbar_tips_recovery_task_using_sprite());
+            }
           }
         }
       }
@@ -457,7 +528,11 @@ bool StandbyState::onMouseDown(Editor* editor, MouseMessage* msg)
   }
 
   // Start the Tool-Loop
-  if (layer && (layer->isImage() || clickedInk->isSelection())) {
+  const Timeline* timeline = App::instance()->timeline();
+  const bool rangeEnabled = (timeline && timeline->isVisible() &&
+                             timeline->realRange().enabled());
+  if ((layer && (layer->isImage() || clickedInk->isSelection())) ||
+      (rangeEnabled && clickedInk->isPaint())) {
     tools::Pointer pointer = pointer_from_msg(editor, msg);
 
     // Shift+click on Pencil tool starts a line onMouseDown() when the
@@ -491,52 +566,6 @@ bool StandbyState::onMouseDown(Editor* editor, MouseMessage* msg)
 
 bool StandbyState::onMouseUp(Editor* editor, MouseMessage* msg)
 {
-  if (m_smartHandle != SmartHandle::None) {
-    const auto handle = m_smartHandle;
-    m_smartHandle = SmartHandle::None;
-    auto* layer = editor->layer();
-    if (layer && layer->id() == m_smartLayer && editor->frame() == m_smartFrame) {
-      auto* smart = static_cast<doc::LayerSmartObject*>(layer);
-      auto transform = smart->transformForFrame(m_smartFrame);
-      const auto current = editor->screenToEditorF(msg->position());
-      const auto offset = gfx::PointF(smart->sourceSize().w * smart->pivot().x,
-                                      smart->sourceSize().h * smart->pivot().y);
-      const auto pivot = transform.position + offset;
-      const auto before = m_smartStart - pivot;
-      const auto after = current - pivot;
-      if (handle == SmartHandle::Move) {
-        transform.position += current - m_smartStart;
-      }
-      else if (handle == SmartHandle::Rotate) {
-        transform.angle += (std::atan2(after.y, after.x) -
-                            std::atan2(before.y, before.x)) * (180.0 / 3.141592653589793);
-      }
-      else {
-        const double initial = std::hypot(before.x, before.y);
-        if (initial > 0.001) {
-          const double ratio = std::clamp(std::hypot(after.x, after.y) / initial, 0.05, 16.0);
-          transform.scale.x = std::copysign(
-            std::clamp(std::abs(transform.scale.x) * ratio, 0.01, 64.0), transform.scale.x);
-          transform.scale.y = std::copysign(
-            std::clamp(std::abs(transform.scale.y) * ratio, 0.01, 64.0), transform.scale.y);
-        }
-      }
-      if (current != m_smartStart) {
-        try {
-          ContextWriter writer(UIContext::instance());
-          Tx tx(writer, "Transform Smart Object Frame");
-          auto data = smart->userData();
-          smart->writeFrameTransform(data, m_smartFrame, transform);
-          tx(new cmd::SetUserData(smart, data, editor->document()));
-          tx.commit();
-        }
-        catch (const std::exception& e) {
-          Console::showException(e);
-        }
-      }
-      editor->invalidate();
-    }
-  }
   editor->releaseMouse();
   return true;
 }
@@ -939,19 +968,49 @@ void StandbyState::transformSelection(Editor* editor, MouseMessage* msg, HandleT
     return;
   }
 
-  Layer* layer = editor->layer();
-  if (layer && layer->isReference()) {
-    StatusBar::instance()->showTip(
-      1000,
-      Strings::statusbar_tips_non_transformable_reference_layer(layer->name()));
-    return;
-  }
-
-  if (layer_is_locked(editor))
-    return;
-
   try {
     Site site = editor->getSite();
+    if (!site.layer() || !site.layer()->isImage() || !site.layer()->canEditPixels()) {
+      bool resolvedFallback = false;
+      if (site.sprite() && site.range().enabled()) {
+        const CelList expanded =
+          get_unique_cels_to_edit_pixels_expanded(site.sprite(), site.range());
+        doc::Cel* fallbackCel = nullptr;
+        for (doc::Cel* c : expanded) {
+          if (c && c->image() && c->frame() == site.frame()) {
+            fallbackCel = c;
+            break;
+          }
+        }
+        if (!fallbackCel) {
+          for (doc::Cel* c : expanded) {
+            if (c && c->image()) {
+              fallbackCel = c;
+              break;
+            }
+          }
+        }
+        if (fallbackCel) {
+          site.layer(fallbackCel->layer());
+          site.frame(fallbackCel->frame());
+          resolvedFallback = true;
+        }
+      }
+
+      if (!resolvedFallback) {
+        Layer* layer = editor->layer();
+        if (layer && layer->isReference()) {
+          StatusBar::instance()->showTip(
+            1000,
+            Strings::statusbar_tips_non_transformable_reference_layer(layer->name()));
+          return;
+        }
+        if (layer_is_locked(editor))
+          return;
+        return;
+      }
+    }
+
     ImageRef tmpImage;
 
     if (site.layer() && site.layer()->isTilemap() && site.tilemapMode() == TilemapMode::Tiles) {
@@ -1243,10 +1302,15 @@ void StandbyState::Decorator::postRenderDecorator(EditorPostRender* render)
   if (!smartHandleBounds(editor, SmartHandle::Scale).isEmpty()) {
     auto* bitmap = skin::SkinTheme::get(editor)->parts.transformationHandle()->bitmap(0);
     ui::Graphics graphics(editor->display());
-    for (auto handle : { SmartHandle::Rotate, SmartHandle::Scale }) {
-      const auto bounds = smartHandleBounds(editor, handle);
-      graphics.drawRgbaSurface(bitmap, bounds.center().x - bitmap->width() / 2,
-                               bounds.center().y - bitmap->height() / 2);
+    bool clipped = true;
+    if (ui::View* view = ui::View::getView(editor))
+      clipped = graphics.clipRect(view->viewportBounds());
+    if (clipped) {
+      for (auto handle : { SmartHandle::Rotate, SmartHandle::Scale }) {
+        const auto bounds = smartHandleBounds(editor, handle);
+        graphics.drawRgbaSurface(bitmap, bounds.center().x - bitmap->width() / 2,
+                                 bounds.center().y - bitmap->height() / 2);
+      }
     }
   }
 

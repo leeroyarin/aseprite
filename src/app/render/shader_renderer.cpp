@@ -138,18 +138,36 @@ void ShaderRenderer::setPreviewImage(const doc::Layer* layer,
                                      const gfx::Point& pos,
                                      const doc::BlendMode blendMode)
 {
-  m_selectedLayer = layer;
-  m_selectedFrame = frame;
-  m_previewImage = image;
-  m_previewTileset = tileset;
-  m_previewPos = pos;
-  m_previewBlendMode = blendMode;
+  m_previews.clear();
+  if (image || tileset) {
+    m_previews.push_back({ layer, frame, image, tileset, pos, blendMode });
+  }
+}
+
+void ShaderRenderer::addPreviewImage(const doc::Layer* layer,
+                                     const doc::frame_t frame,
+                                     const doc::Image* image,
+                                     const doc::Tileset* tileset,
+                                     const gfx::Point& pos,
+                                     const doc::BlendMode blendMode)
+{
+  for (auto& p : m_previews) {
+    if (p.layer == layer && p.frame == frame) {
+      p.image = image;
+      p.tileset = tileset;
+      p.pos = pos;
+      p.blendMode = blendMode;
+      return;
+    }
+  }
+  if (image || tileset) {
+    m_previews.push_back({ layer, frame, image, tileset, pos, blendMode });
+  }
 }
 
 void ShaderRenderer::removePreviewImage()
 {
-  m_previewImage = nullptr;
-  m_previewTileset = nullptr;
+  m_previews.clear();
 }
 
 void ShaderRenderer::setExtraImage(render::ExtraType type,
@@ -240,13 +258,14 @@ void ShaderRenderer::renderPlan(SkCanvas* canvas,
           const doc::Image* celImage = nullptr;
           gfx::RectF celBounds;
 
-          // Is the 'm_previewImage' set to be used with this layer?
-          if (m_previewImage && checkIfWeShouldUsePreview(cel)) {
-            celImage = m_previewImage;
-            celBounds = gfx::RectF(m_previewPos.x,
-                                   m_previewPos.y,
-                                   m_previewImage->width(),
-                                   m_previewImage->height());
+          // Is a preview image set to be used with this layer?
+          const render::PreviewImage* preview = findPreviewForCel(cel);
+          if (preview && preview->image) {
+            celImage = preview->image;
+            celBounds = gfx::RectF(preview->pos.x,
+                                   preview->pos.y,
+                                   preview->image->width(),
+                                   preview->image->height());
           }
           // If not, we use the original cel-image from the images' stock
           else {
@@ -257,11 +276,13 @@ void ShaderRenderer::renderPlan(SkCanvas* canvas,
               celBounds = cel->bounds();
           }
 
-          int t;
-          int opacity = cel->opacity();
-          opacity = MUL_UN8(opacity, imgLayer->opacity(), t);
+          if (celImage) {
+            int t;
+            int opacity = cel->opacity();
+            opacity = MUL_UN8(opacity, imgLayer->opacity(), t);
 
-          drawImage(canvas, celImage, celBounds.x, celBounds.y, opacity, imgLayer->blendMode());
+            drawImage(canvas, celImage, celBounds.x, celBounds.y, opacity, imgLayer->blendMode());
+          }
         }
         break;
       }
@@ -279,12 +300,15 @@ void ShaderRenderer::renderPlan(SkCanvas* canvas,
         doc::Grid grid = tilemapLayer->tileset()->grid();
         grid.origin(grid.origin() + gfx::Point(celBounds.origin()));
 
-        // Is the 'm_previewTileset' set to be used with this layer?
-        const Tileset* tileset;
-        if (m_previewTileset && cel && checkIfWeShouldUsePreview(cel)) {
-          tileset = m_previewTileset;
+        // Is a preview tileset set to be used with this layer?
+        const Tileset* tileset = nullptr;
+        if (cel) {
+          if (const render::PreviewImage* preview = findPreviewForCel(cel)) {
+            if (preview->tileset)
+              tileset = preview->tileset;
+          }
         }
-        else {
+        if (!tileset) {
           tileset = tilemapLayer->tileset();
           ASSERT(tileset);
           if (!tileset)
@@ -454,23 +478,30 @@ void ShaderRenderer::drawImage(SkCanvas* canvas,
   }
 }
 
-// TODO this is equal to Render::checkIfWeShouldUsePreview(const Cel*),
+// TODO this is equal to Render::findPreviewForCel(const Cel*),
 //      we might think in a way to merge both functions
-bool ShaderRenderer::checkIfWeShouldUsePreview(const doc::Cel* cel) const
+const render::PreviewImage* ShaderRenderer::findPreviewForCel(const doc::Cel* cel) const
 {
-  if ((m_selectedLayer == cel->layer())) {
-    if (m_selectedFrame == cel->frame()) {
-      return true;
-    }
-    else if (cel->layer()) {
-      // This preview might be useful if we are rendering a linked
-      // frame to preview.
-      Cel* cel2 = cel->layer()->cel(m_selectedFrame);
-      if (cel2 && cel2->data() == cel->data())
-        return true;
+  if (!cel)
+    return nullptr;
+
+  for (const auto& p : m_previews) {
+    if (!p.image && !p.tileset)
+      continue;
+    if (p.layer == cel->layer()) {
+      if (p.frame == cel->frame()) {
+        return &p;
+      }
+      else if (cel->layer() && !cel->layer()->isSmartObject()) {
+        // This preview might be useful if we are rendering a linked
+        // frame to preview.
+        Cel* cel2 = cel->layer()->cel(p.frame);
+        if (cel2 && cel2->data() == cel->data())
+          return &p;
+      }
     }
   }
-  return false;
+  return nullptr;
 }
 
 void ShaderRenderer::afterBackgroundLayerIsPainted()

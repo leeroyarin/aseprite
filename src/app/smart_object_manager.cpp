@@ -16,6 +16,13 @@
 #include "app/doc_access.h"
 #include "app/modules/gui.h"
 #include "app/site.h"
+#include "app/ui/doc_view.h"
+#include "app/ui/editor/drawing_state.h"
+#include "app/ui/editor/editor.h"
+#include "app/ui/editor/moving_cel_state.h"
+#include "app/ui/editor/moving_pixels_state.h"
+#include "app/ui/editor/moving_smart_object_state.h"
+#include "app/ui_context.h"
 #include "base/fs.h"
 #include "doc/layer_smart_object.h"
 #include "doc/sprite.h"
@@ -180,6 +187,27 @@ bool SmartObjectManager::checkDocUpdates(Doc* hostDoc)
 {
   if (!hostDoc || !hostDoc->sprite())
     return false;
+
+  if (App::instance() && App::instance()->isGui()) {
+    if (UIContext* ctx = UIContext::instance()) {
+      for (DocView* dv : ctx->getAllDocViews(hostDoc)) {
+        if (Editor* ed = dv->editor()) {
+          const EditorStatePtr st = ed->getState();
+          if (dynamic_cast<MovingCelState*>(st.get()) ||
+              dynamic_cast<MovingSmartObjectState*>(st.get()) ||
+              dynamic_cast<MovingPixelsState*>(st.get()) ||
+              dynamic_cast<DrawingState*>(st.get())) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
+  auto lockResult = hostDoc->writeLock(0);
+  if (lockResult == Doc::LockResult::Fail)
+    return false;
+  hostDoc->unlock(lockResult);
 
   auto smartLayers = getSmartLayers(hostDoc);
   if (smartLayers.empty())

@@ -70,6 +70,9 @@
   #include <dbghelp.h>
   #pragma comment(lib, "dbghelp.lib")
 #else
+  #if defined(__GNUG__)
+    #include <cxxabi.h>
+  #endif
   #include <unistd.h>
 #endif
 
@@ -91,6 +94,14 @@ public:
 std::string demangle(const char* raw)
 {
   std::string s = raw ? raw : "";
+#if defined(__GNUG__)
+  int status = 0;
+  if (char* d = abi::__cxa_demangle(s.c_str(), nullptr, nullptr, &status)) {
+    if (status == 0)
+      s = d;
+    std::free(d);
+  }
+#endif
   for (const char* prefix : { "class ", "struct " }) {
     const size_t n = std::char_traits<char>::length(prefix);
     if (s.compare(0, n, prefix) == 0)
@@ -812,11 +823,11 @@ private:
         img->putPixel(x, y, doc::rgba(gfx::getr(c), gfx::getg(c), gfx::getb(c), 255));
       }
     }
+    app::Context localCtx;
     std::unique_ptr<Doc> doc(new Doc(spr));
     doc->setFilename(path);
-    Context* ctx = UIContext::instance();
-    doc->setContext(ctx);
-    const int r = save_document(ctx, doc.get());
+    doc->setContext(&localCtx);
+    const int r = save_document(&localCtx, doc.get());
     setResult("screenshot", Json::object{ { "path", path },
                                           { "width", surface->width() },
                                           { "height", surface->height() },

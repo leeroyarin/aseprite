@@ -16,7 +16,7 @@
 #include "app/cmd/flip_masked_cel.h"
 #include "app/cmd/set_cel_bounds.h"
 #include "app/cmd/set_mask_position.h"
-#include "app/cmd/set_smart_object_transform.h"
+#include "app/cmd/set_user_data.h"
 #include "app/cmd/trim_cel.h"
 #include "app/commands/params.h"
 #include "app/context_access.h"
@@ -31,14 +31,17 @@
 #include "app/ui/timeline/timeline.h"
 #include "app/ui/toolbar.h"
 #include "app/util/expand_cel_canvas.h"
+#include "app/util/layer_utils.h"
 #include "doc/algorithm/flip_image.h"
 #include "doc/cel.h"
 #include "doc/cels_range.h"
+#include "doc/document.h"
 #include "doc/image.h"
 #include "doc/layer.h"
 #include "doc/layer_smart_object.h"
 #include "doc/mask.h"
 #include "doc/sprite.h"
+#include "view/cels.h"
 
 #include <algorithm>
 #include <vector>
@@ -92,6 +95,7 @@ void FlipCommand::onExecute(Context* ctx)
 
   CelList cels;
   std::vector<doc::LayerSmartObject*> smartLayers;
+  std::vector<doc::frame_t> targetFrames;
   if (m_flipMask) {
     // If we want to flip the visible mask we can go to
     // MovingPixelsState (even when the range is enabled, because now
@@ -107,26 +111,55 @@ void FlipCommand::onExecute(Context* ctx)
       }
     }
 
-    cels = site.selectedUniqueCelsToEditPixels();
-
-    if (!site.document()->isMaskVisible()) {
-      auto addSmartIfEditable = [&](doc::Layer* lay) {
-        if (lay && lay->isSmartObject() && lay->isEditable() &&
-            std::find(smartLayers.begin(), smartLayers.end(), lay) == smartLayers.end()) {
-          smartLayers.push_back(static_cast<doc::LayerSmartObject*>(lay));
-        }
-      };
-      if (site.range().enabled()) {
-        for (doc::Layer* lay : site.range().selectedLayers())
-          addSmartIfEditable(lay);
+    auto addSmartIfEditable = [&](doc::Layer* lay) {
+      if (lay && lay->isSmartObject() && lay->sprite() == site.sprite() &&
+          lay->isVisibleHierarchy() && lay->isEditableHierarchy() &&
+          std::find(smartLayers.begin(), smartLayers.end(), lay) == smartLayers.end()) {
+        smartLayers.push_back(static_cast<doc::LayerSmartObject*>(lay));
       }
-      else {
+    };
+
+    if (site.sprite() && site.range().enabled()) {
+      view::RealRange range = site.range();
+      expand_range_groups(site.sprite(), range);
+      cels = view::get_unique_cels_to_edit_pixels(site.sprite(), range);
+
+      if (!site.document()->isMaskVisible()) {
+        for (doc::Layer* lay : range.selectedLayers())
+          addSmartIfEditable(lay);
+
+        const doc::frame_t totalFrames = site.sprite()->totalFrames();
+        for (doc::frame_t f : range.selectedFrames()) {
+          if (f >= 0 && f < totalFrames &&
+              std::find(targetFrames.begin(), targetFrames.end(), f) == targetFrames.end()) {
+            targetFrames.push_back(f);
+          }
+        }
+      }
+    }
+    else {
+      cels = site.selectedUniqueCelsToEditPixels();
+      if (!site.document()->isMaskVisible()) {
         addSmartIfEditable(const_cast<doc::Layer*>(site.layer()));
+        if (site.sprite() && site.frame() >= 0 && site.frame() < site.sprite()->totalFrames())
+          targetFrames.push_back(site.frame());
       }
     }
 
-    if (cels.empty() && smartLayers.empty()) {
-      if (ctx->isUIAvailable()) {
+    bool hasAnySmartCel = false;
+    for (doc::LayerSmartObject* sm : smartLayers) {
+      for (doc::frame_t f : targetFrames) {
+        if (sm->cel(f)) {
+          hasAnySmartCel = true;
+          break;
+        }
+      }
+      if (hasAnySmartCel)
+        break;
+    }
+
+    if (cels.empty() && !hasAnySmartCel) {
+      if (smartLayers.empty() && ctx->isUIAvailable()) {
         StatusBar::instance()->showTip(1000, Strings::statusbar_tips_all_layers_are_locked());
       }
       return;
@@ -207,6 +240,8 @@ void FlipCommand::onExecute(Context* ctx)
   else {
     for (Cel* cel : cels) {
       Image* image = cel->image();
+      if (!image)
+        continue;
 
       // Flip reference layer cel
       if (cel->layer()->isReference()) {
@@ -239,37 +274,107 @@ void FlipCommand::onExecute(Context* ctx)
 
       const bool horiz = (m_flipType == doc::algorithm::FlipHorizontal);
       const bool vert = (m_flipType == doc::algorithm::FlipVertical);
-      const bool newFlipH = horiz ? !sm->flipH() : sm->flipH();
-      const bool newFlipV = vert ? !sm->flipV() : sm->flipV();
-      const double newAngle = (sm->angle() != 0.0) ? -sm->angle() : 0.0;
-      gfx::PointF newPos = sm->position();
 
       if (!m_flipMask) {
-        double srcW = static_cast<double>(sm->sourceSize().w);
-        double srcH = static_cast<double>(sm->sourceSize().h);
-        if ((srcW <= 0.0 || srcH <= 0.0) && !sm->cels().empty()) {
-          if (doc::Cel* c0 = sm->cels().front()) {
-            if (c0->image()) {
-              srcW = static_cast<double>(c0->image()->width());
-              srcH = static_cast<double>(c0->image()->height());
+        int srcW = sm->sourceSize().w;
+        int srcH = sm->sourceSize().h;
+        if (srcW <= 0 || srcH <= 0) {
+          if (doc::Document* srcDoc = sm->linkedDoc()) {
+            if (doc::Sprite* srcSpr = srcDoc->sprite()) {
+              srcW = srcSpr->width();
+              srcH = srcSpr->height();
             }
           }
         }
-        const double ox = sm->pivot().x * srcW;
-        const double oy = sm->pivot().y * srcH;
-        if (horiz)
-          newPos.x = (sprite->width() - (sm->position().x + ox)) - ox;
-        if (vert)
-          newPos.y = (sprite->height() - (sm->position().y + oy)) - oy;
-      }
+        if ((srcW <= 0 || srcH <= 0) && !sm->cels().empty()) {
+          if (doc::Cel* c0 = sm->cels().front()) {
+            if (c0->image()) {
+              srcW = c0->image()->width();
+              srcH = c0->image()->height();
+            }
+          }
+        }
 
-      tx(new cmd::SetSmartObjectTransform(sm,
-                                          newPos,
-                                          sm->scale(),
-                                          newAngle,
-                                          newFlipH,
-                                          newFlipV,
-                                          sm->pivot()));
+        auto flipTransform = [&](doc::LayerSmartObject::FrameTransform& tr) {
+          gfx::Rect preBounds = sm->calcTransformedCelBounds(srcW, srcH, tr);
+          if (horiz)
+            preBounds.x = sprite->width() - preBounds.w - preBounds.x;
+          if (vert)
+            preBounds.y = sprite->height() - preBounds.h - preBounds.y;
+          if (horiz)
+            tr.flipH = !tr.flipH;
+          if (vert)
+            tr.flipV = !tr.flipV;
+          tr.angle = (tr.angle != 0.0) ? doc::LayerSmartObject::snap_affine(-tr.angle) : 0.0;
+          doc::LayerSmartObject::FrameTransform zeroPosTr = tr;
+          zeroPosTr.position = gfx::PointF(0.0, 0.0);
+          const gfx::Point localOffset = sm->calcTransformedCelPosition(srcW, srcH, zeroPosTr);
+          tr.position = doc::LayerSmartObject::snap_affine(
+            gfx::PointF(preBounds.origin()) - gfx::PointF(localOffset));
+        };
+
+        doc::UserData data = sm->userData();
+        doc::LayerSmartObject::FrameTransform globalTr{
+          sm->position(), sm->scale(), sm->angle(), sm->flipH(), sm->flipV()
+        };
+        flipTransform(globalTr);
+        auto& props = data.properties("smart_object");
+        props["pos_x"] = globalTr.position.x;
+        props["pos_y"] = globalTr.position.y;
+        props["angle"] = globalTr.angle;
+        props["flip_h"] = globalTr.flipH;
+        props["flip_v"] = globalTr.flipV;
+
+        const auto perFrame = doc::LayerSmartObject::frameTransforms(data);
+        for (const auto& [f, origTr] : perFrame) {
+          auto tr = origTr;
+          flipTransform(tr);
+          sm->writeFrameTransform(data, f, tr);
+        }
+
+        tx(new cmd::SetUserData(sm, data, document));
+      }
+      else if (!document->isMaskVisible()) {
+        doc::UserData data = sm->userData();
+        bool modified = false;
+        if (sprite->totalFrames() == 1 && !targetFrames.empty() && sm->cel(doc::frame_t(0))) {
+          auto& props = data.properties("smart_object");
+          if (horiz)
+            props["flip_h"] = !sm->flipH();
+          if (vert)
+            props["flip_v"] = !sm->flipV();
+          props["angle"] =
+            (sm->angle() != 0.0) ? doc::LayerSmartObject::snap_affine(-sm->angle()) : 0.0;
+          const auto perFrame = doc::LayerSmartObject::frameTransforms(data);
+          auto it = perFrame.find(doc::frame_t(0));
+          if (it != perFrame.end()) {
+            auto tr = it->second;
+            if (horiz)
+              tr.flipH = !tr.flipH;
+            if (vert)
+              tr.flipV = !tr.flipV;
+            tr.angle = (tr.angle != 0.0) ? doc::LayerSmartObject::snap_affine(-tr.angle) : 0.0;
+            sm->writeFrameTransform(data, doc::frame_t(0), tr);
+          }
+          modified = true;
+        }
+        else {
+          for (doc::frame_t f : targetFrames) {
+            if (!sm->cel(f))
+              continue;
+            auto tr = sm->transformForFrame(f);
+            if (horiz)
+              tr.flipH = !tr.flipH;
+            if (vert)
+              tr.flipV = !tr.flipV;
+            tr.angle = (tr.angle != 0.0) ? doc::LayerSmartObject::snap_affine(-tr.angle) : 0.0;
+            sm->writeFrameTransform(data, f, tr);
+            modified = true;
+          }
+        }
+        if (modified)
+          tx(new cmd::SetUserData(sm, data, document));
+      }
     }
   }
 

@@ -133,10 +133,12 @@ public:
   const Transformation& getTransformation() const { return m_currentData; }
   void setTransformation(const Transformation& t);
 
+  bool editMultipleCels() const;
+  CelList getEditableCels();
+
 private:
   void setTransformationBase(const Transformation& t);
   void adjustPivot();
-  bool editMultipleCels() const;
   void stampImage(bool finalStamp);
   void stampExtraCelImage();
   void onPivotChange();
@@ -163,7 +165,6 @@ private:
 
   void flipOriginalImage(const doc::algorithm::FlipType flipType);
   void shiftOriginalImage(const int dx, const int dy, const double angle);
-  CelList getEditableCels();
   void reproduceAllTransformationsWithInnerCmds();
 
   void alignMasksAndTransformData(const Mask* initialMask0,

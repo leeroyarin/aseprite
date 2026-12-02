@@ -40,7 +40,8 @@ static CelList get_cels_templ(const Sprite* sprite, Range range, const Target ta
 
   for (Layer* layer : range.selectedLayers()) {
     if (!layer || !layer->isImage() ||
-        (target == Target::kUniqueCanMoveCels && !layer->isEditableHierarchy()) ||
+        (target == Target::kUniqueCanMoveCels &&
+         (!layer->isVisibleHierarchy() || !layer->isEditableHierarchy())) ||
         (target == Target::kUniqueCanEditPixelsCels && !layer->canEditPixels())) {
       continue;
     }

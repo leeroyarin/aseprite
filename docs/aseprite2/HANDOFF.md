@@ -1,3 +1,90 @@
+## 2026-12-01 — Smart Object Live Preview & Multi-Cel Move/Edit (`Aseprite-2.0`, M1–M3 + M4 Phase 1 DONE; M4 Phase 2 Fixes Verified, Final Review/Audit & Windows Pending)
+
+**User Goals:**
+1. **Live preview when moving/transforming Smart Object content**: dragging Smart Object Move, Rotate, or Scale handles renders immediate live preview on canvas and `PreviewEditorWindow` *before* mouse release (`mouse_up`), with live-following handles, `Esc` cancel, and single-`Tx` undo/redo.
+2. **Move and edit all selected Timeline cels at once**: selecting multiple cels/layers/frames in the Timeline (`app.range`) moves and edits all targeted cels (normal, Smart Object, tilemap, `LayerGroup` hierarchies, and mixed selections) together in a single undoable transaction (`Tx`).
+
+### Exact Current State & Where Continuing Agents Should Resume
+- **Done & Passed on Linux x64 (`GCC/Ninja/Skia`):**
+  - **Milestone M1 (Live Preview & Core Helpers)**: `MovingSmartObjectState`, `calcTransformedCelPosition`, `renderTransformedImage(..., fastMode)`, `Render` onionskin preview isolation, `StandbyState` handle validation/tracking — **PASSED**.
+  - **E2E Suite (Tiers 1–4)**: 47 opaque-box Lua + Xvfb UI tests via `tests/run_smart_multicel_e2e.py` — **PASSED (47/47)**.
+  - **Milestone M2 (Unified Multi-Cel Move & SO Multi-Handle)**: `MovingCelState` multi-cel Move (normal + SO + mixed), `Render::addPreviewImage` multi-layer preview vector, and multi-cel Smart Object Rotate/Scale handles — **PASSED**.
+  - **Milestone M3 (Multi-Cel Commands & Layer Properties)**: `LayerPropertiesWindow` multi-SO transform/states/reset, `RotateCommand` & `FlipCommand` multi-frame & whole-sprite scaled-SO bounds parity, `FillCommand`/`Stroke`/`MoveMaskCommand`/`Timeline::onCut`/`ToolLoopImpl` paint commit replay — **PASSED**.
+  - **Milestone M4 Phase 1 (Tiers 1–4 E2E Integration)**: Verified 47/47 E2E across `--tier 1..4` and full run + `--filter` cross-suite handling — **PASSED**.
+  - **Milestone M4 Phase 2 (Tier 5 Adversarial Hardening)**: Round 1 fixes + Round 2 fixes (`LayerSmartObject::reloadSource` cel non-resurrection + `had_cels` persistence; `StandbyState::transformSelection`/`MovingPixelsState` mixed locked/hidden/Reference `activeLayer` resolution; reviewer nits; expanded Tier 5 suites) are **implemented and all Linux tests re-verified cleanly** (see Verified Matrix below).
+- **Remaining Work (Pick Up Here):**
+  1. **Final Independent Review / Adversarial Audit of M4 Phase 2 Changes**: In the prior automated teamwork session, Tier 5 Iteration 2 Worker completed all fixes and full test verification, and the final 5-agent verification wave / Victory Audit had not completed before pushing. Inspect the committed diff from `67b50ca`, run an independent edge-case/security/style review, and close out M4 Phase 2 in this file once satisfied. (Note: `.agents/teamwork/` is gitignored and only existed locally on the Linux devbox; everything needed to continue is recorded here.)
+  2. **Windows MSVC Build & Verification**: All work below was compiled and verified on Linux x64 (`GCC/Ninja/Skia`). Run `powershell -File tools\aseprite2-build.ps1`, build and execute the 5 C++ unit test targets, and run the Lua/UI/E2E suites (`tests/run_smart_multicel_e2e.py` + `tests/ui/smart_multicel_tier5_test.py`) on Windows before final release/install (`tools\install-aseprite2.ps1`).
+
+### Architecture & Key Design Invariants
+- **Document / Smart Object Model (`src/doc/layer_smart_object.{h,cpp}`)**:
+  - Public helpers: `compositeSourceFrame(frame_t)`, `renderTransformedImage(..., bool fastMode = false)` (`doc::algorithm::parallelogram` for interactive drag when `fastMode=true`, `rotsprite_image` on refine/commit), `calcTransformedCelPosition(srcW, srcH, transform)` and `calcTransformedCelBounds(...)` matching rendered pixel geometry (unified `analyzeAngle` snapping around `0°/±90°/180°/360°` so near-zero angles like `0.0005°`/`359.9995°` with `scale != (1,1)` never jump), and `frameTransforms` / `writeFrameTransform` persisted in `"smart_object_frame_transforms"`.
+  - `setUserData`: diffs previous vs new `frameTransforms` when layer-wide properties/states are unchanged so only touched frames re-render.
+  - Missing-source CoW fallback (`setUserData`, `MovingSmartObjectState`, `layer_class.cpp`): when source `.aseprite` is deleted/missing (`!base::is_file` check in `sourceDocLoader` avoids `ConsoleWindow` modal popups mid-drag), pure translation detaches `CelData` copy-on-write and shifts `cel->position()` cleanly; Rotate/Scale are skipped when source is unavailable so `origCelImage` and `userData` stay consistent.
+  - Cleared-cel non-resurrection invariant (`setTimelineMapping`, `setTransform`, `resetTransform`, `renderAllCels`, `reloadSource`, `addCel`, `syncPropertiesToUserData`, `readPropertiesFromUserData`): `m_hadCels` (persisted as `"had_cels": true` in `"smart_object"` UserData) ensures clearing/cutting cels (partial or full) never resurrects deleted cels across transform updates, `RefreshSmartObject`, or `.aseprite` save & reopen; `syncFrames()` runs only during initial unpopulated load (`!m_hadCels && cels().empty()`).
+- **Render Preview Pipeline (`src/render/render.{h,cpp}`, `src/app/render/{renderer.h,simple_renderer.*,shader_renderer.*}`, `src/app/ui/editor/editor_render.{h,cpp}`)**:
+  - Multi-layer non-destructive preview via `std::vector<PreviewImage> m_previews` and `addPreviewImage(layer, image, pos, blendMode, frame)` (upsert by `(layer, frame)` + `removePreviewImage()`), shared cleanly with `PreviewEditorWindow` (`ShaderRenderer` guards `if (celImage)`).
+  - Onionskin guard (`findPreviewForCel`): Smart Object preview bound to `m_selectedFrame` never leaks onto linked onionskin frames (`!cel->layer()->isSmartObject()`).
+- **View / Selection Enumeration (`src/view/cels.cpp`, `src/app/util/layer_utils.{h,cpp}`)**:
+  - `Target::kUniqueCanMoveCels` skips hidden hierarchies (`!layer->isVisibleHierarchy()`).
+  - `layer_utils` provides `LayerGroup` recursive expansion, `get_unique_cels_to_edit_pixels_expanded`, and timeline range helpers used by commands, `MovingPixelsState`, `StandbyState`, and `ToolLoopImpl`.
+- **Editor Interactive States (`src/app/ui/editor/`)**:
+  - `StandbyState` (`standby_state.{h,cpp}`): validates `isVisibleHierarchy()`, `isEditableHierarchy()`, `isMovable()`, offsets by `editor->mainTilePosition()`, follows live `MovingSmartObjectState::previewBounds()` and `MovingCelState::smartPreviewBounds(...)`, skips `SmartHandle::Move` when `timeline && timeline->isVisible() && timeline->realRange().enabled()` (routing multi-cel Moves to `MovingCelState` and Move tool drags with `MovingCelCollect` before active-layer error tips), clips SO handles to `view->viewportBounds()`, resolves editable child/sibling cels in `transformSelection` before rejecting on Reference/Locked/Hidden active layers in mixed ranges, and allows `startDrawingState()` for explicit `LayerGroup` active ranges when `clickedInk->isPaint()`.
+  - `MovingSmartObjectState` (`moving_smart_object_state.{h,cpp}`): live preview via `addPreviewImage`, cached `m_sourceImg`, 5ms `DelayedMouseMove`, instant `calcTransformedCelPosition` for Move, `fastMode=true` + 50ms `m_renderTimer` `rotsprite` refine for Rotate/Scale, `allowLayerEdges() == false`, viewport/multi-SO handle tracking when `range.enabled()`, `Esc`/close/`onLeaveState` zero-undo cleanup, and single-`Tx` `cmd::SetUserData`.
+  - `MovingCelState` (`moving_cel_state.{h,cpp}`): moves normal/tilemap/reference cels (`get_unique_cels_to_move_cel`) and per-`(LayerSmartObject*, frame_t)` `m_smartTargets` (without collapsing unlinked subsets via `CelData::id()`), previews SO targets cleanly (`allowLayerEdges() == m_smartTargets.empty()`), notifies per-frame dirty bounds, handles `!m_moved && !m_scaled` / `DelayedMouseMove` / `Esc` / close cleanup, and commits in one `Tx`.
+  - `StateWithWheelBehavior` (`state_with_wheel_behavior.{h,cpp}`): blocks `WheelAction::Frame`/`Layer`/`ToolSameGroup`/`ToolOtherGroup` while mid-drag in `MovingSmartObjectState` / `MovingCelState`.
+  - `MovingPixelsState` / `PixelsMovement` (`moving_pixels_state.{h,cpp}`, `pixels_movement.{h,cpp}`): `isTargetLocked()` + `setTransparentColor` + `cutMask()` + `getEditableCels()` support mixed locked/hidden/Reference/group ranges where at least one selected cel is editable.
+  - `ToolLoopImpl` / `DrawingState` / `ToolLoop` (`tool_loop_impl.cpp`, `drawing_state.cpp`, `tools/tool_loop.h`, `tools/tool_loop_manager.cpp`): multi-cel paint stroke commit replay across `selectedUniqueCelsToEditPixels()` in one `Tx` (guarded when `layer` is non-image).
+- **Commands, Timeline & Test Harness**:
+  - `cmd_layer_properties.cpp`: multi-SO edit (Angle, Scale X/Y, Flip H/V, Animation States, Reset) in 1 `Tx`; `LayerPropertiesWindow` resolves live `UIContext::instance()->range()` (`currentRange()`), overrides `onBeforeRemoveLayer` to prune deleted layers/ancestors, and handles `kKeyEsc` cleanly when `m_layer == nullptr`.
+  - `cmd_rotate.cpp` & `cmd_flip.cpp` & `sprite_job.{h,cpp}`: multi-frame and whole-sprite rotation/flip preserve scaled SO bounds via `calcTransformedCelBounds` across global and per-frame transforms; `SpriteJob` validates non-orthogonal angles when normal cels/whole sprite are included before launching `RotateJob` and skips `m_tx.commit()` on throw.
+  - `cmd_fill_and_stroke.cpp`, `cmd_move_mask.cpp`, `timeline.cpp`: multi-cel Fill/Stroke/`MoveMask` (`delta == (0,0)` no-op early return, excludes `LayerTilemap` when `wrap=true`, expanded group ranges when `wrap=false`), and Timeline-focused `Ctrl+X` multi-cel Cut.
+  - `smart_object_manager.cpp`: `checkDocUpdates` skips auto-reload while an editor is mid-drag or `writeLock(0)` fails.
+  - `ui_test_server.cpp` & `tools/ui-test/uitest.py`: `screenshot()` uses local `app::Context` (doesn't open `DocView` / clear `Timeline::m_range`), Linux `__GNUG__` demangling, `ASEPRITE_EXE` / Linux `build/bin/aseprite` auto-detection.
+
+### File Inventory (Relative to Repo Root, Base `67b50ca`)
+- **Modified C++ & Tool Files (42):**
+  `src/app/CMakeLists.txt`, `src/app/commands/{cmd_fill_and_stroke.cpp,cmd_flip.cpp,cmd_layer_properties.cpp,cmd_move_mask.cpp,cmd_rotate.cpp}`, `src/app/render/{renderer.h,shader_renderer.h,shader_renderer.cpp,simple_renderer.h,simple_renderer.cpp}`, `src/app/script/layer_class.cpp`, `src/app/smart_object_manager.cpp`, `src/app/{sprite_job.h,sprite_job.cpp}`, `src/app/tools/{tool_loop.h,tool_loop_manager.cpp}`, `src/app/ui/editor/{drawing_state.cpp,editor_render.h,editor_render.cpp,moving_cel_state.h,moving_cel_state.cpp,moving_pixels_state.h,moving_pixels_state.cpp,pixels_movement.h,pixels_movement.cpp,standby_state.h,standby_state.cpp,state_with_wheel_behavior.h,state_with_wheel_behavior.cpp,tool_loop_impl.cpp}`, `src/app/ui/timeline/timeline.cpp`, `src/app/ui_test_server.cpp`, `src/app/util/{layer_utils.h,layer_utils.cpp}`, `src/doc/{layer_smart_object.h,layer_smart_object.cpp}`, `src/render/{render.h,render.cpp,render_tests.cpp}`, `src/view/cels.cpp`, `tools/ui-test/uitest.py`.
+- **Added C++ & Test Files (15):**
+  `src/app/ui/editor/{moving_smart_object_state.h,moving_smart_object_state.cpp}`, `src/app/{multicel_commands_tests.cpp,multicel_move_tests.cpp}`, `src/doc/layer_smart_object_tests.cpp`, `src/view/cels_tests.cpp`, `tests/run_smart_multicel_e2e.py`, `tests/smart_object/{test_multicel_e2e.lua,test_multicel_tier5.lua}`, `tests/ui/{smart_object_live_preview_test.py,smart_multicel_m2_test.py,smart_multicel_m3_test.py,smart_live_preview_e2e_test.py,multicel_edit_e2e_test.py,smart_multicel_tier5_test.py}`.
+
+### Build & Verification Commands & Latest Verified Results (Linux x64, 2026-12-01)
+```bash
+# Build app + all 5 C++ test binaries (Linux Ninja build dir already configured; Windows uses tools\aseprite2-build.ps1)
+cmake --build build --target aseprite cels_tests render_tests layer_smart_object_tests multicel_move_tests multicel_commands_tests -j2
+
+# 1. C++ Unit Tests (35/35 PASS):
+./build/bin/cels_tests --gtest_brief=1                 # 5/5
+./build/bin/render_tests --gtest_brief=1               # 12/12
+./build/bin/layer_smart_object_tests --gtest_brief=1   # 9/9
+./build/bin/multicel_move_tests --gtest_brief=1        # 1/1
+./build/bin/multicel_commands_tests --gtest_brief=1    # 8/8
+
+# 2. Headless Lua Suites (31/31 PASS):
+./build/bin/aseprite -b --script tests/smart_object/test_tag_states.lua              # 19/19
+./build/bin/aseprite -b --script tests/smart_object/test_rotation_speed_quality_ui.lua # 5/5
+./build/bin/aseprite -b --script tests/smart_object/test_multicel_tier5.lua          # 7/7
+
+# 3. Xvfb Python UI Suites (31/31 PASS; unset DISPLAY on Linux or omit on Windows):
+env -u DISPLAY xvfb-run -a python3 tests/ui/smart_object_live_preview_test.py  # 7/7
+env -u DISPLAY xvfb-run -a python3 tests/ui/smart_tag_states_test.py           # 6/6
+env -u DISPLAY xvfb-run -a python3 tests/ui/smart_multicel_m2_test.py           # 6/6
+env -u DISPLAY xvfb-run -a python3 tests/ui/smart_multicel_m3_test.py           # 3/3
+env -u DISPLAY xvfb-run -a python3 tests/ui/smart_multicel_tier5_test.py        # 9/9
+
+# 4. Full Tiers 1-4 E2E Runner (47/47 PASS):
+env -u DISPLAY python3 tests/run_smart_multicel_e2e.py --verbose  # lua 13/13, live_preview 15/15, multicel_ui 19/19
+```
+Formatting check: `TABS=0 OVER100=0` across `git diff -U0 -- src/`. All git submodules clean. Zero `third_party/` or PixelLab files touched.
+
+### Critical Gotchas for Continuing Agents
+- **Range vs Single-Frame Dispatch**: Single-frame SO handle behavior (`!timeline || !timeline->isVisible() || !timeline->realRange().enabled()`) must preserve neighboring frames untouched (`smart_tag_states_test.py`). Multi-cel routing requires checking `timeline->isVisible()` as well as `timeline->realRange().enabled()`.
+- **Linux Xvfb Requirement**: UI tests use `UiTest` (`tools/ui-test/uitest.py`), which reads logical `1:1` `window->surface()` PNGs and injects real mouse/key events; on headless Linux run under `env -u DISPLAY xvfb-run -a` (the E2E runner wraps UI suites automatically when `DISPLAY` is unset).
+- **Selection Undo Steps in Lua**: `spr.selection:deselect()` inside an interactive sprite creates a `DeselectMask` undo step; account for it in undo-count assertions.
+- **`StatusBar::setStatusText(0, ...)`**: Uses `base::current_tick() > m_timeout` (strict `>`), so two `msecs == 0` status updates inside the same millisecond tick can drop the second text update without affecting canvas/doc state.
+- **Formatting / Repo Rules**: `.clang-format` (2-space indent, max 100 columns, 0 tabs), Aseprite license headers on new C++ files, never commit PixelLab extension files or modify `third_party/`.
+
+
 ## 2026-11-18 — Studio playback: "only Top animates / won't stop" (Claude Opus 5.5), same branch, uncommitted
 
 Arin, recordings 20261118-140235 and -143522: after adding objects, "an animation for single surface only, which was the top, and the animation isn't stopping". Arin confirmed two things: playback that wouldn't stop, and a new object blinking. He keeps the block on the current frame only, so the blink is expected.
@@ -538,6 +625,8 @@ powershell -File tools\start-aseprite2.ps1
 - [x] **Six Surface Studio shades** — optional 2–8 shade Diffuse lighting in preview and
   baked output; smooth default. Studio preference persists across sessions.
 
+- [~] **Phase 8** Smart Object Live Preview & Multi-Cel Move/Edit — M1–M3, E2E (47/47), M4 Phase 1, and M4 Phase 2 hardening/Tier 5 implemented & verified on Linux (`35/35` C++, `31/31` Lua, `31/31` UI, `47/47` E2E); final independent M4 Phase 2 review/audit & Windows MSVC verification pending (see top section).
+
 ## Open questions for user (defaults applied meanwhile)
 1. Port 8765 OK? (default yes)
 2. `lua.exec` default OFF? (default OFF)
@@ -551,6 +640,13 @@ powershell -File tools\start-aseprite2.ps1
 - `build/bin/data/extensions/aseprite2-bridge` mirrored from `data/extensions/aseprite2-bridge` so dev runs immediately find it.
 
 ## Log (newest first)
+- 2026-12-01 — Antigravity / Teamwork Agents (Gemini + Claude Sonnet 4.6): Implemented and pushed **Smart Object Live Preview & Multi-Cel Move/Edit** on `Aseprite-2.0` (42 modified code/tool files + 15 added C++/Lua/Python test & editor state files; see top handoff section for full architecture, file map, invariants, and exact commands):
+  - **Milestone M1 (`F1–F4`, PASSED)**: Real-time mid-drag live preview for Smart Object Move/Rotate/Scale handles via `MovingSmartObjectState` (`5ms` throttled preview, fast `parallelogram` drag + `50ms` `rotsprite` refine, live handles, `Esc`/cancel cleanup, onionskin guard).
+  - **Milestone M2 (`F5–F6`, PASSED)**: Unified multi-cel canvas Move (`MovingCelState` across normal, Smart Object, tilemap, `LayerGroup`, and mixed selections), `Render::addPreviewImage` multi-layer preview vector, and multi-cel Smart Object Rotate/Scale handles (`app.range` when visible & enabled).
+  - **Milestone M3 (`F7–F9`, PASSED)**: Multi-SO `LayerPropertiesWindow` transforms/states/reset, multi-frame & whole-sprite `RotateCommand`/`FlipCommand` scaled-SO bounds parity, and multi-cel `Fill`/`Stroke`/`MoveMask`/`Timeline::onCut`/`ToolLoopImpl` paint commit replay in single `Tx`.
+  - **Milestone M4 Phase 1 (`F11`, PASSED 5/5)**: Verified `47/47` Tiers 1–4 E2E (`tests/run_smart_multicel_e2e.py --verbose`) and `--filter` cross-suite behavior.
+  - **Milestone M4 Phase 2 (Tier 5 Hardening — Fixes & Tests Verified, Final Review/Audit + Windows Pending)**: Landed Round 1 + Iteration 2 hardening (`had_cels` persistence & `reloadSource` cel non-resurrection, mixed locked/hidden/Reference `activeLayer` mask/selection fallback, missing-source translation CoW, near-zero angle snap, mid-drag wheel guard, viewport handle clipping, `LayerPropertiesWindow` live range & layer-removal lifecycle). Re-verified on Linux x64 (`GCC/Ninja/Skia` after rebasing onto `67b50ca`): `cmake --build` clean (`exit 0`), `35/35` C++ unit tests across 5 targets, `31/31` headless Lua across 3 suites, `31/31` Xvfb Python UI across 5 suites, `47/47` Tiers 1–4 E2E, `TABS=0 OVER100=0`, submodules clean. Continuing agents should run final independent review/audit + Windows MSVC build/tests (`tools\aseprite2-build.ps1`).
+
 - 2026-11-29 — Codex (GPT-6): Added the existing Model Studio style 2–8 shade
   lighting control to Easymetric Six Surface Studio. The Shades checkbox and
   count field affect the lit Diffuse preview and `Iso_Diffuse` render; smooth

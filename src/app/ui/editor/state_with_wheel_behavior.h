@@ -46,6 +46,10 @@ public:
   void onBeforeRemoveLayer(Editor* editor) override;
 
 protected:
+  WheelAction resolveWheelAction(Editor* editor,
+                                 const ui::MouseMessage* msg,
+                                 gfx::Point& delta,
+                                 double& dz) const;
   void processWheelAction(Editor* editor,
                           WheelAction wheelAction,
                           const gfx::Point& position,

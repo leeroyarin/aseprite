@@ -17,6 +17,7 @@
 #include "doc/document.h"
 #include "doc/image.h"
 #include "doc/layer.h"
+#include "doc/layer_smart_object.h"
 #include "doc/palette.h"
 #include "doc/primitives.h"
 
@@ -249,6 +250,217 @@ TEST(Render, BugWithMultiplesOf3ZoomFactors)
       }
     }
   }
+}
+
+TEST(Render, SmartObjectPreviewDoesNotLeakToLinkedFrames)
+{
+  std::shared_ptr<Document> doc = std::make_shared<Document>();
+  Sprite* spr = new Sprite(ImageSpec(ColorMode::RGB, 4, 4), 256);
+  spr->setTotalFrames(frame_t(2));
+  doc->sprites().add(spr);
+
+  auto* smart = new LayerSmartObject(spr, "");
+  spr->root()->addLayer(smart);
+
+  ImageRef celImg(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(celImg.get(), rgba(255, 0, 0, 255));
+  Cel* cel0 = new Cel(frame_t(0), celImg);
+  cel0->setPosition(0, 0);
+  smart->addCel(cel0);
+  smart->addCel(Cel::MakeLink(frame_t(1), cel0));
+
+  ImageRef previewImg(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(previewImg.get(), rgba(0, 255, 0, 255));
+
+  Render render;
+  render.setPreviewImage(
+    smart, frame_t(0), previewImg.get(), nullptr, gfx::Point(2, 0), BlendMode::NORMAL);
+
+  // Rendering frame 1 (linked to frame 0) must NOT show frame 0's preview image.
+  std::unique_ptr<Image> dst(Image::create(IMAGE_RGB, 4, 4));
+  clear_image(dst.get(), 0);
+  render.renderSprite(dst.get(), spr, frame_t(1));
+  EXPECT_EQ(rgba(255, 0, 0, 255), get_pixel(dst.get(), 0, 0));
+  EXPECT_EQ(0u, get_pixel(dst.get(), 2, 0));
+
+  // Rendering frame 0 with onionskin (frame 1 behind) must show preview on frame 0
+  // at (2, 0) and linked frame 1's red pixels (NOT green) at (0, 0).
+  OnionskinOptions onion(OnionskinType::MERGE);
+  onion.prevFrames(0);
+  onion.nextFrames(1);
+  onion.opacityBase(255);
+  onion.opacityStep(0);
+  onion.position(OnionskinPosition::BEHIND);
+  render.setOnionskin(onion);
+
+  clear_image(dst.get(), 0);
+  render.renderSprite(dst.get(), spr, frame_t(0));
+  EXPECT_EQ(rgba(0, 255, 0, 255), get_pixel(dst.get(), 2, 0));
+  EXPECT_EQ(rgba(255, 0, 0, 255), get_pixel(dst.get(), 0, 0));
+}
+
+TEST(Render, MultiplePreviewImagesRenderSimultaneously)
+{
+  std::shared_ptr<Document> doc = std::make_shared<Document>();
+  Sprite* spr = new Sprite(ImageSpec(ColorMode::RGB, 6, 6), 256);
+  doc->sprites().add(spr);
+
+  auto* smart1 = new LayerSmartObject(spr, "");
+  auto* smart2 = new LayerSmartObject(spr, "");
+  spr->root()->addLayer(smart1);
+  spr->root()->addLayer(smart2);
+
+  ImageRef orig1(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(orig1.get(), rgba(255, 0, 0, 255));
+  auto* cel1 = new Cel(frame_t(0), orig1);
+  cel1->setPosition(0, 0);
+  smart1->addCel(cel1);
+
+  ImageRef orig2(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(orig2.get(), rgba(0, 0, 255, 255));
+  auto* cel2 = new Cel(frame_t(0), orig2);
+  cel2->setPosition(0, 2);
+  smart2->addCel(cel2);
+
+  ImageRef prev1(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(prev1.get(), rgba(0, 255, 0, 255));
+  ImageRef prev2(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(prev2.get(), rgba(255, 255, 0, 255));
+
+  Render render;
+  render.addPreviewImage(
+    smart1, frame_t(0), prev1.get(), nullptr, gfx::Point(3, 0), BlendMode::NORMAL);
+  render.addPreviewImage(
+    smart2, frame_t(0), prev2.get(), nullptr, gfx::Point(3, 3), BlendMode::NORMAL);
+  // Upsert same (layer, frame) updates position in-place without duplicating
+  render.addPreviewImage(
+    smart2, frame_t(0), prev2.get(), nullptr, gfx::Point(4, 3), BlendMode::NORMAL);
+
+  std::unique_ptr<Image> dst(Image::create(IMAGE_RGB, 6, 6));
+  clear_image(dst.get(), 0);
+  render.renderSprite(dst.get(), spr, frame_t(0));
+
+  EXPECT_EQ(0u, get_pixel(dst.get(), 0, 0));
+  EXPECT_EQ(0u, get_pixel(dst.get(), 0, 2));
+  EXPECT_EQ(rgba(0, 255, 0, 255), get_pixel(dst.get(), 3, 0));
+  EXPECT_EQ(rgba(255, 255, 0, 255), get_pixel(dst.get(), 4, 3));
+  EXPECT_EQ(0u, get_pixel(dst.get(), 3, 3));
+  EXPECT_EQ(gfx::Point(0, 0), cel1->position());
+  EXPECT_EQ(gfx::Point(0, 2), cel2->position());
+}
+
+TEST(Render, MultipleSmartObjectPreviewsDoNotLeakToOnionskin)
+{
+  std::shared_ptr<Document> doc = std::make_shared<Document>();
+  Sprite* spr = new Sprite(ImageSpec(ColorMode::RGB, 6, 6), 256);
+  spr->setTotalFrames(frame_t(2));
+  doc->sprites().add(spr);
+
+  auto* smart1 = new LayerSmartObject(spr, "");
+  auto* smart2 = new LayerSmartObject(spr, "");
+  spr->root()->addLayer(smart1);
+  spr->root()->addLayer(smart2);
+
+  ImageRef img1(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(img1.get(), rgba(255, 0, 0, 255));
+  auto* cel1f0 = new Cel(frame_t(0), img1);
+  cel1f0->setPosition(0, 0);
+  smart1->addCel(cel1f0);
+  smart1->addCel(Cel::MakeLink(frame_t(1), cel1f0));
+
+  ImageRef img2(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(img2.get(), rgba(0, 0, 255, 255));
+  auto* cel2f0 = new Cel(frame_t(0), img2);
+  cel2f0->setPosition(0, 3);
+  smart2->addCel(cel2f0);
+  smart2->addCel(Cel::MakeLink(frame_t(1), cel2f0));
+
+  ImageRef prev1(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(prev1.get(), rgba(0, 255, 0, 255));
+  ImageRef prev2(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(prev2.get(), rgba(255, 255, 0, 255));
+
+  Render render;
+  render.addPreviewImage(
+    smart1, frame_t(0), prev1.get(), nullptr, gfx::Point(3, 0), BlendMode::NORMAL);
+  render.addPreviewImage(
+    smart2, frame_t(0), prev2.get(), nullptr, gfx::Point(3, 3), BlendMode::NORMAL);
+
+  std::unique_ptr<Image> dst(Image::create(IMAGE_RGB, 6, 6));
+  clear_image(dst.get(), 0);
+  render.renderSprite(dst.get(), spr, frame_t(1));
+  EXPECT_EQ(rgba(255, 0, 0, 255), get_pixel(dst.get(), 0, 0));
+  EXPECT_EQ(rgba(0, 0, 255, 255), get_pixel(dst.get(), 0, 3));
+  EXPECT_EQ(0u, get_pixel(dst.get(), 3, 0));
+  EXPECT_EQ(0u, get_pixel(dst.get(), 3, 3));
+
+  OnionskinOptions onion(OnionskinType::MERGE);
+  onion.prevFrames(0);
+  onion.nextFrames(1);
+  onion.opacityBase(255);
+  onion.opacityStep(0);
+  onion.position(OnionskinPosition::BEHIND);
+  render.setOnionskin(onion);
+
+  clear_image(dst.get(), 0);
+  render.renderSprite(dst.get(), spr, frame_t(0));
+  EXPECT_EQ(rgba(0, 255, 0, 255), get_pixel(dst.get(), 3, 0));
+  EXPECT_EQ(rgba(255, 255, 0, 255), get_pixel(dst.get(), 3, 3));
+  EXPECT_EQ(rgba(255, 0, 0, 255), get_pixel(dst.get(), 0, 0));
+  EXPECT_EQ(rgba(0, 0, 255, 255), get_pixel(dst.get(), 0, 3));
+}
+
+TEST(Render, ComposedGroupSmartObjectPreviewAndOnionskinIsolation)
+{
+  std::shared_ptr<Document> doc = std::make_shared<Document>();
+  Sprite* spr = new Sprite(ImageSpec(ColorMode::RGB, 6, 6), 256);
+  spr->setTotalFrames(frame_t(2));
+  doc->sprites().add(spr);
+
+  auto* grp = new LayerGroup(spr);
+  grp->setName("Group");
+  grp->setOpacity(255);
+  spr->root()->addLayer(grp);
+
+  auto* smart = new LayerSmartObject(spr, "");
+  smart->setName("GroupedSO");
+  grp->addLayer(smart);
+
+  ImageRef img0(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(img0.get(), rgba(255, 0, 0, 255));
+  auto* cel0 = new Cel(frame_t(0), img0);
+  cel0->setPosition(0, 0);
+  smart->addCel(cel0);
+  smart->addCel(Cel::MakeLink(frame_t(1), cel0));
+
+  ImageRef prev0(Image::create(IMAGE_RGB, 2, 2));
+  clear_image(prev0.get(), rgba(0, 255, 0, 255));
+
+  Render render;
+  render.setComposeGroups(true);
+  render.addPreviewImage(
+    smart, frame_t(0), prev0.get(), nullptr, gfx::Point(3, 2), BlendMode::NORMAL);
+
+  // Frame 1 (non-active linked frame, e.g. PreviewEditorWindow) must render original red at (0,0)
+  std::unique_ptr<Image> dst(Image::create(IMAGE_RGB, 6, 6));
+  clear_image(dst.get(), 0);
+  render.renderSprite(dst.get(), spr, frame_t(1));
+  EXPECT_EQ(rgba(255, 0, 0, 255), get_pixel(dst.get(), 0, 0));
+  EXPECT_EQ(0u, get_pixel(dst.get(), 3, 2));
+
+  // Frame 0 with onionskin must show green preview at (3,2) and red onionskin at (0,0)
+  OnionskinOptions onion(OnionskinType::MERGE);
+  onion.prevFrames(0);
+  onion.nextFrames(1);
+  onion.opacityBase(255);
+  onion.opacityStep(0);
+  onion.position(OnionskinPosition::BEHIND);
+  render.setOnionskin(onion);
+
+  clear_image(dst.get(), 0);
+  render.renderSprite(dst.get(), spr, frame_t(0));
+  EXPECT_EQ(rgba(0, 255, 0, 255), get_pixel(dst.get(), 3, 2));
+  EXPECT_EQ(rgba(255, 0, 0, 255), get_pixel(dst.get(), 0, 0));
 }
 
 int main(int argc, char** argv)

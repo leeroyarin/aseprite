@@ -35,6 +35,12 @@ public:
                        const doc::Tileset* tileset,
                        const gfx::Point& pos,
                        const doc::BlendMode blendMode) override;
+  void addPreviewImage(const doc::Layer* layer,
+                       const doc::frame_t frame,
+                       const doc::Image* image,
+                       const doc::Tileset* tileset,
+                       const gfx::Point& pos,
+                       const doc::BlendMode blendMode) override;
   void removePreviewImage() override;
   void setExtraImage(render::ExtraType type,
                      const doc::Cel* cel,

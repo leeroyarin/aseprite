@@ -22,6 +22,9 @@
 #include "app/ui/doc_view.h"
 #include "app/ui/editor/editor.h"
 #include "app/ui_context.h"
+#include "app/util/layer_utils.h"
+#include "doc/cel.h"
+#include "doc/layer.h"
 #include "doc/mask.h"
 
 namespace app {
@@ -53,15 +56,40 @@ bool MoveMaskCommand::onEnabled(Context* context)
       return context->checkFlags(ContextFlags::HasActiveDocument | ContextFlags::HasVisibleMask);
 
     case Content:
-      if (m_wrap)
-        return context->checkFlags(ContextFlags::ActiveDocumentIsWritable |
-                                   ContextFlags::HasVisibleMask | ContextFlags::HasActiveImage |
-                                   ContextFlags::ActiveLayerIsEditable);
+      if (m_wrap) {
+        if (!context->checkFlags(ContextFlags::ActiveDocumentIsWritable |
+                                 ContextFlags::HasVisibleMask)) {
+          return false;
+        }
+        const Site site = context->activeSite();
+        if (site.sprite() && site.range().enabled()) {
+          for (doc::Cel* c : get_unique_cels_to_edit_pixels_expanded(site.sprite(), site.range())) {
+            if (c && c->image() && c->layer() && !c->layer()->isTilemap())
+              return true;
+          }
+          return false;
+        }
+        return context->checkFlags(ContextFlags::HasActiveImage |
+                                   ContextFlags::ActiveLayerIsEditable) &&
+               !context->checkFlags(ContextFlags::ActiveLayerIsTilemap) &&
+               !context->checkFlags(ContextFlags::ActiveLayerIsSmartObject) &&
+               !context->checkFlags(ContextFlags::ActiveLayerIsReference);
+      }
       else {
         auto editor = Editor::activeEditor();
-        return (editor != nullptr) &&
-               context->checkFlags(ContextFlags::HasActiveDocument | ContextFlags::HasVisibleMask |
-                                   ContextFlags::HasActiveImage);
+        if (editor == nullptr ||
+            !context->checkFlags(ContextFlags::HasActiveDocument | ContextFlags::HasVisibleMask)) {
+          return false;
+        }
+        const Site site = context->activeSite();
+        if (site.sprite() && site.range().enabled()) {
+          for (doc::Cel* c : get_unique_cels_to_edit_pixels_expanded(site.sprite(), site.range())) {
+            if (c && c->image())
+              return true;
+          }
+          return false;
+        }
+        return context->checkFlags(ContextFlags::HasActiveImage);
       }
   }
 
@@ -74,6 +102,9 @@ void MoveMaskCommand::onExecute(Context* context)
     return;
 
   gfx::Point delta = m_moveThing.getDelta(context);
+  if (delta == gfx::Point(0, 0))
+    return;
+
   const auto& moveString = m_moveThing.getFriendlyString();
 
   switch (m_target) {
@@ -96,11 +127,24 @@ void MoveMaskCommand::onExecute(Context* context)
     case Content:
       if (m_wrap) {
         ContextWriter writer(context);
-        if (writer.cel()) {
-          // Rotate content
+        const Site& site = writer.site();
+        doc::CelList cels;
+        if (site.sprite() && site.range().enabled()) {
+          for (doc::Cel* c : get_unique_cels_to_edit_pixels_expanded(site.sprite(), site.range())) {
+            if (c && c->image() && c->layer() && !c->layer()->isTilemap())
+              cels.push_back(c);
+          }
+        }
+        else if (writer.cel() && writer.cel()->image() && writer.layer() &&
+                 !writer.layer()->isTilemap() && writer.layer()->canEditPixels()) {
+          cels.push_back(writer.cel());
+        }
+
+        if (!cels.empty()) {
           Tx tx(writer,
                 Strings::commands_MoveMask(Strings::commands_MoveMask_Content(), moveString));
-          tx(new cmd::ShiftMaskedCel(writer.cel(), delta.x, delta.y));
+          for (doc::Cel* cel : cels)
+            tx(new cmd::ShiftMaskedCel(cel, delta.x, delta.y));
           tx.commit();
         }
         update_screen_for_document(writer.document());

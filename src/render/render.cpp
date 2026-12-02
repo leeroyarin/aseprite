@@ -542,11 +542,6 @@ Render::Render()
   , m_newBlendMethod(true)
   , m_globalOpacity(255)
   , m_selectedLayerForOpacity(nullptr)
-  , m_selectedLayer(nullptr)
-  , m_selectedFrame(-1)
-  , m_previewImage(nullptr)
-  , m_previewTileset(nullptr)
-  , m_previewBlendMode(BlendMode::NORMAL)
   , m_onionskin(OnionskinType::NONE)
 {
 }
@@ -596,12 +591,31 @@ void Render::setPreviewImage(const Layer* layer,
                              const gfx::Point& pos,
                              const BlendMode blendMode)
 {
-  m_selectedLayer = layer;
-  m_selectedFrame = frame;
-  m_previewImage = image;
-  m_previewTileset = tileset;
-  m_previewPos = pos;
-  m_previewBlendMode = blendMode;
+  m_previews.clear();
+  if (image || tileset) {
+    m_previews.push_back({ layer, frame, image, tileset, pos, blendMode });
+  }
+}
+
+void Render::addPreviewImage(const Layer* layer,
+                             const frame_t frame,
+                             const Image* image,
+                             const Tileset* tileset,
+                             const gfx::Point& pos,
+                             const BlendMode blendMode)
+{
+  for (auto& p : m_previews) {
+    if (p.layer == layer && p.frame == frame) {
+      p.image = image;
+      p.tileset = tileset;
+      p.pos = pos;
+      p.blendMode = blendMode;
+      return;
+    }
+  }
+  if (image || tileset) {
+    m_previews.push_back({ layer, frame, image, tileset, pos, blendMode });
+  }
 }
 
 void Render::setExtraImage(ExtraType type,
@@ -621,8 +635,7 @@ void Render::setExtraImage(ExtraType type,
 
 void Render::removePreviewImage()
 {
-  m_previewImage = nullptr;
-  m_previewTileset = nullptr;
+  m_previews.clear();
 }
 
 void Render::removeExtraImage()
@@ -738,17 +751,20 @@ void Render::renderSprite(Image* dstImage,
   if (m_onionskin.position() == OnionskinPosition::INFRONT)
     renderOnionskin(dstImage, area, frame, compositeImage);
 
-  // Overlay preview image
-  if (m_previewImage && m_selectedLayer == nullptr && m_selectedFrame == frame) {
-    renderImage(
-      dstImage,
-      m_previewImage,
-      m_sprite->palette(frame),
-      gfx::Rect(m_previewPos.x, m_previewPos.y, m_previewImage->width(), m_previewImage->height()),
-      area,
-      getImageComposition(dstImage->pixelFormat(), m_previewImage->pixelFormat(), sprite->root()),
-      255,
-      m_previewBlendMode);
+  // Overlay preview image(s)
+  for (const auto& preview : m_previews) {
+    if (preview.image && preview.layer == nullptr && preview.frame == frame) {
+      renderImage(
+        dstImage,
+        preview.image,
+        m_sprite->palette(frame),
+        gfx::Rect(
+          preview.pos.x, preview.pos.y, preview.image->width(), preview.image->height()),
+        area,
+        getImageComposition(dstImage->pixelFormat(), preview.image->pixelFormat(), sprite->root()),
+        255,
+        preview.blendMode);
+    }
   }
 }
 
@@ -1040,13 +1056,14 @@ void Render::renderPlan(RenderPlan& plan,
           const Image* celImage = nullptr;
           gfx::RectF celBounds;
 
-          // Is the 'm_previewImage' set to be used with this layer?
-          if (m_previewImage && checkIfWeShouldUsePreview(cel)) {
-            celImage = m_previewImage;
-            celBounds = gfx::RectF(m_previewPos.x,
-                                   m_previewPos.y,
-                                   m_previewImage->width(),
-                                   m_previewImage->height());
+          // Is a preview image set to be used with this layer?
+          const PreviewImage* preview = findPreviewForCel(cel);
+          if (preview && preview->image) {
+            celImage = preview->image;
+            celBounds = gfx::RectF(preview->pos.x,
+                                   preview->pos.y,
+                                   preview->image->width(),
+                                   preview->image->height());
           }
           // If not, we use the original cel-image from the images' stock
           else {
@@ -1248,10 +1265,14 @@ void Render::renderCel(Image* dst_image,
     doc::Grid grid = tileset->grid();
     grid.origin(grid.origin() + gfx::Point(celBounds.origin()));
 
-    // Is the 'm_previewTileset' set to be used with this layer?
-    if (m_previewTileset && cel && checkIfWeShouldUsePreview(cel)) {
-      tileset = m_previewTileset;
-      ASSERT(tileset);
+    // Is a preview tileset set to be used with this layer?
+    if (cel) {
+      if (const PreviewImage* preview = findPreviewForCel(cel)) {
+        if (preview->tileset) {
+          tileset = preview->tileset;
+          ASSERT(tileset);
+        }
+      }
     }
     if (!tileset)
       return;
@@ -1444,21 +1465,28 @@ CompositeImageFunc Render::getImageComposition(const PixelFormat dstFormat,
   return nullptr;
 }
 
-bool Render::checkIfWeShouldUsePreview(const Cel* cel) const
+const PreviewImage* Render::findPreviewForCel(const Cel* cel) const
 {
-  if ((m_selectedLayer == cel->layer())) {
-    if (m_selectedFrame == cel->frame()) {
-      return true;
-    }
-    else if (cel->layer()) {
-      // This preview might be useful if we are rendering a linked
-      // frame to preview.
-      Cel* cel2 = cel->layer()->cel(m_selectedFrame);
-      if (cel2 && cel2->data() == cel->data())
-        return true;
+  if (!cel)
+    return nullptr;
+
+  for (const auto& p : m_previews) {
+    if (!p.image && !p.tileset)
+      continue;
+    if (p.layer == cel->layer()) {
+      if (p.frame == cel->frame()) {
+        return &p;
+      }
+      else if (cel->layer() && !cel->layer()->isSmartObject()) {
+        // This preview might be useful if we are rendering a linked
+        // frame to preview.
+        Cel* cel2 = cel->layer()->cel(p.frame);
+        if (cel2 && cel2->data() == cel->data())
+          return &p;
+      }
     }
   }
-  return false;
+  return nullptr;
 }
 
 void composite_image(Image* dst,

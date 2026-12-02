@@ -35,7 +35,7 @@ SpriteJob::SpriteJob(Context* ctx, Doc* doc, const std::string& jobName, const b
 SpriteJob::~SpriteJob()
 {
   try {
-    if (!isCanceled())
+    if (!isCanceled() && !m_failed)
       m_tx.commit();
   }
   catch (const std::exception& ex) {
@@ -51,8 +51,14 @@ void SpriteJob::onSpriteJob(Tx& tx)
 
 void SpriteJob::onJob()
 {
-  Tx subtx(m_lockAction, m_ctx, m_doc);
-  onSpriteJob(subtx);
+  try {
+    Tx subtx(m_lockAction, m_ctx, m_doc);
+    onSpriteJob(subtx);
+  }
+  catch (...) {
+    m_failed = true;
+    throw;
+  }
 }
 
 bool SpriteJob::continueTask()

@@ -30,6 +30,7 @@ class TransformHandles;
 class StandbyState : public StateWithWheelBehavior {
 public:
   enum class DrawingType { Regular, LineFreehand, SelectTiles };
+  enum class SmartHandle { None, Move, Scale, Rotate };
 
   StandbyState();
   virtual ~StandbyState();
@@ -102,12 +103,7 @@ private:
   bool overSelectionEdges(Editor* editor, const gfx::Point& mouseScreenPos) const;
   void selectTile(Editor* editor);
 
-  enum class SmartHandle { None, Move, Scale, Rotate };
   static gfx::Rect smartHandleBounds(Editor* editor, SmartHandle handle);
-  SmartHandle m_smartHandle = SmartHandle::None;
-  doc::ObjectId m_smartLayer = doc::NullId;
-  doc::frame_t m_smartFrame = 0;
-  gfx::PointF m_smartStart;
   Decorator* m_decorator;
   obs::scoped_connection m_pivotVisConn;
   obs::scoped_connection m_pivotPosConn;

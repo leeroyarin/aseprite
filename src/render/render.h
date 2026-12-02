@@ -24,6 +24,8 @@
 #include "render/onionskin_options.h"
 #include "render/projection.h"
 
+#include <vector>
+
 namespace doc {
 class Cel;
 class Image;
@@ -48,6 +50,15 @@ typedef void (*CompositeImageFunc)(Image* dst,
                                    const bool newBlend,
                                    const tile_flags tileFlags);
 
+struct PreviewImage {
+  const Layer* layer = nullptr;
+  frame_t frame = -1;
+  const Image* image = nullptr;
+  const Tileset* tileset = nullptr;
+  gfx::Point pos;
+  BlendMode blendMode = BlendMode::NORMAL;
+};
+
 class Render {
   enum Flags {
     ShowRefLayers = 1,
@@ -67,6 +78,12 @@ public:
   // Sets the preview image. This preview image is an alternative
   // image to be used for the given layer/frame.
   void setPreviewImage(const Layer* layer,
+                       const frame_t frame,
+                       const Image* image,
+                       const Tileset* tileset,
+                       const gfx::Point& pos,
+                       const BlendMode blendMode);
+  void addPreviewImage(const Layer* layer,
                        const frame_t frame,
                        const Image* image,
                        const Tileset* tileset,
@@ -177,7 +194,7 @@ private:
                                          const Layer* layer,
                                          const tile_flags tileFlags = notile);
 
-  bool checkIfWeShouldUsePreview(const Cel* cel) const;
+  const PreviewImage* findPreviewForCel(const Cel* cel) const;
 
   int m_flags;
   int m_nonactiveLayersOpacity;
@@ -193,12 +210,7 @@ private:
   BgOptions m_bg;
   int m_globalOpacity;
   const Layer* m_selectedLayerForOpacity;
-  const Layer* m_selectedLayer;
-  frame_t m_selectedFrame;
-  const Image* m_previewImage;
-  const Tileset* m_previewTileset;
-  gfx::Point m_previewPos;
-  BlendMode m_previewBlendMode;
+  std::vector<PreviewImage> m_previews;
   OnionskinOptions m_onionskin;
   ImageBufferPtr m_tmpBuf;
   bool m_composeGroups = false;

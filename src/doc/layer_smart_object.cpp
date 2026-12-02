@@ -29,10 +29,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
+#include <limits>
 #include <map>
-#include <sstream>
 #include <memory>
+#include <sstream>
+#include <vector>
 
 namespace doc {
 
@@ -43,6 +46,12 @@ struct DetachedDocEntry {
   uint64_t lastModified = 0;
 };
 static std::map<std::string, DetachedDocEntry> s_detachedDocsCache;
+
+static void registerDetachedDocsCleanup()
+{
+  static const bool s_registered = (std::atexit(LayerSmartObject::clearDetachedDocsCache), true);
+  (void)s_registered;
+}
 
 void LayerSmartObject::setSourceDocLoader(SourceDocLoader loader)
 {
@@ -118,6 +127,7 @@ void LayerSmartObject::setDetachedDoc(const std::string& filepath, Document* doc
     it->second.lastModified = timestamp;
   }
   else {
+    registerDetachedDocsCleanup();
     s_detachedDocsCache[filepath] = { std::shared_ptr<Document>(doc), timestamp };
   }
 }
@@ -180,6 +190,7 @@ LayerSmartObject* LayerSmartObject::clone(Sprite* sprite) const
   cloned->m_sourceSize = m_sourceSize;
   cloned->m_lastModifiedTime = m_lastModifiedTime;
   cloned->m_linkedDoc = m_linkedDoc;
+  cloned->m_hadCels = m_hadCels;
   cloned->syncPropertiesToUserData();
   return cloned;
 }
@@ -254,7 +265,8 @@ void LayerSmartObject::setTransform(const gfx::PointF& pos,
   m_flipV = flipV;
   m_pivot = snap_affine(pivot);
   syncPropertiesToUserData();
-  renderAllCels();
+  if (!cels().empty())
+    renderAllCels();
 }
 
 void LayerSmartObject::resetTransform()
@@ -265,7 +277,8 @@ void LayerSmartObject::resetTransform()
   m_flipV = false;
   m_pivot = gfx::PointF(0.5, 0.5);
   syncPropertiesToUserData();
-  renderAllCels();
+  if (!cels().empty())
+    renderAllCels();
 }
 
 void LayerSmartObject::setSourceSize(const gfx::Size& size)
@@ -399,12 +412,30 @@ bool LayerSmartObject::reloadSource(bool force)
   m_lastModifiedTime = diskEpoch;
   syncPropertiesToUserData();
 
-  // 4. Synchronize multi-frame cel topology (handles frame count expansion/shrinkage)
+  // 4. Synchronize multi-frame cel topology on initial population; once cels have
+  //    been populated, preserve cleared/cut frames and only prune out-of-range cels.
   if (sprite()) {
-    syncFrames(sprite()->totalFrames());
+    if (!m_hadCels && cels().empty()) {
+      syncFrames(sprite()->totalFrames());
+    }
+    else {
+      const frame_t totalFrames = sprite()->totalFrames();
+      std::vector<Cel*> stale;
+      for (Cel* c : cels()) {
+        if (c && (c->frame() < 0 || c->frame() >= totalFrames))
+          stale.push_back(c);
+      }
+      const Document* document = sprite()->document();
+      const bool undoing = (document && document->isUndoing());
+      for (Cel* c : stale) {
+        removeCel(c);
+        if (!undoing)
+          delete c;
+      }
+    }
   }
 
-  // 5. Re-render all cels
+  // 5. Re-render existing cels
   renderAllCels();
   return true;
 }
@@ -428,6 +459,7 @@ Document* LayerSmartObject::linkedDoc() const
     Document* loaded = s_sourceDocLoader(m_filepath);
     if (loaded) {
       uint64_t epoch = fileModificationEpoch(m_filepath);
+      registerDetachedDocsCleanup();
       s_detachedDocsCache[m_filepath] = { std::shared_ptr<Document>(loaded), epoch };
       m_linkedDoc = loaded;
       return m_linkedDoc;
@@ -444,6 +476,7 @@ void LayerSmartObject::setLinkedDoc(Document* doc)
     uint64_t epoch = (m_lastModifiedTime != 0) ? m_lastModifiedTime : fileModificationEpoch(m_filepath);
     auto it = s_detachedDocsCache.find(m_filepath);
     if (it == s_detachedDocsCache.end() || it->second.doc.get() != doc) {
+      registerDetachedDocsCleanup();
       s_detachedDocsCache[m_filepath] = { std::shared_ptr<Document>(doc), epoch };
     }
   }
@@ -454,8 +487,7 @@ void LayerSmartObject::setTimelineMapping(TimelineMapping mode)
   if (m_timelineMapping != mode) {
     m_timelineMapping = mode;
     syncPropertiesToUserData();
-    if (sprite()) {
-      syncFrames();
+    if (sprite() && !cels().empty()) {
       renderAllCels();
     }
   }
@@ -605,34 +637,78 @@ frame_t LayerSmartObject::mapTimelineFrame(frame_t hostFrame) const
 }
 
 namespace {
-const doc::UserData::Properties& frameTransforms(const doc::UserData& data)
+const doc::UserData::Properties& frameTransformProperties(const doc::UserData& data)
 {
   static const doc::UserData::Properties empty;
   const auto& maps = data.propertiesMaps();
   auto it = maps.find("smart_object_frame_transforms");
   return it == maps.end() ? empty : it->second;
 }
-} // namespace
 
-LayerSmartObject::FrameTransform LayerSmartObject::transformForFrame(frame_t frame) const
+bool parseFrameKey(const std::string& key, frame_t& outFrame)
 {
-  FrameTransform transform{ m_position, m_scale, m_angle, m_flipH, m_flipV };
-  const auto& props = frameTransforms(userData());
-  auto it = props.find(std::to_string(int(frame)));
-  if (it == props.end())
-    return transform;
-  const auto* values = std::get_if<UserData::Vector>(&it->second);
+  if (key.empty())
+    return false;
+  int val = 0;
+  for (const unsigned char c : key) {
+    if (c < '0' || c > '9')
+      return false;
+    const int digit = c - '0';
+    if (val > (std::numeric_limits<int>::max() - digit) / 10)
+      return false;
+    val = val * 10 + digit;
+  }
+  outFrame = frame_t(val);
+  return true;
+}
+
+bool parseFrameTransformValue(const doc::UserData::Variant& variant,
+                              LayerSmartObject::FrameTransform& out)
+{
+  const auto* values = std::get_if<UserData::Vector>(&variant);
   if (!values || values->size() != 7)
-    return transform;
+    return false;
   double parts[7];
   for (int i = 0; i < 7; ++i) {
     const auto* value = std::get_if<double>(&(*values)[i]);
     if (!value || !std::isfinite(*value))
-      return transform;
+      return false;
     parts[i] = *value;
   }
-  return { gfx::PointF(parts[0], parts[1]), gfx::PointF(parts[2], parts[3]),
-           parts[4], parts[5] != 0, parts[6] != 0 };
+  out = { gfx::PointF(parts[0], parts[1]),
+          gfx::PointF(parts[2], parts[3]),
+          parts[4],
+          parts[5] != 0.0,
+          parts[6] != 0.0 };
+  return true;
+}
+} // namespace
+
+std::map<frame_t, LayerSmartObject::FrameTransform> LayerSmartObject::frameTransforms(
+  const UserData& ud)
+{
+  std::map<frame_t, FrameTransform> result;
+  const auto& props = frameTransformProperties(ud);
+  for (const auto& [key, val] : props) {
+    frame_t frame = 0;
+    FrameTransform tr;
+    if (parseFrameKey(key, frame) && parseFrameTransformValue(val, tr))
+      result.emplace(frame, tr);
+  }
+  return result;
+}
+
+LayerSmartObject::FrameTransform LayerSmartObject::transformForFrame(frame_t frame) const
+{
+  FrameTransform transform{ m_position, m_scale, m_angle, m_flipH, m_flipV };
+  const auto& props = frameTransformProperties(userData());
+  auto it = props.find(std::to_string(int(frame)));
+  if (it == props.end())
+    return transform;
+  FrameTransform parsed;
+  if (parseFrameTransformValue(it->second, parsed))
+    return parsed;
+  return transform;
 }
 
 void LayerSmartObject::writeFrameTransform(UserData& data, frame_t frame,
@@ -649,7 +725,7 @@ void LayerSmartObject::syncFrames(frame_t totalFrames)
   if (totalFrames <= 0)
     return;
 
-  if (!m_animationStates.empty() || !frameTransforms(userData()).empty()) {
+  if (!m_animationStates.empty() || !frameTransformProperties(userData()).empty()) {
     // Tag cues and frame transforms can give repeated source frames different pixels.
     std::vector<Cel*> stale;
     for (Cel* c : cels()) {
@@ -809,6 +885,8 @@ void LayerSmartObject::displaceFrames(frame_t fromThis, frame_t delta)
 void LayerSmartObject::addCel(Cel* cel)
 {
   if (cel) {
+    m_hadCels = true;
+    userData().properties("smart_object")["had_cels"] = true;
     if (Cel* existing = this->cel(cel->frame())) {
       if (existing == cel)
         return;
@@ -866,13 +944,102 @@ int LayerSmartObject::getMemSize() const
 
 void LayerSmartObject::setUserData(const UserData& userData)
 {
-  const auto previous = m_animationStates;
-  const auto previousTransforms = frameTransforms(this->userData());
+  const auto prevAnimationStates = m_animationStates;
+  const auto prevTimelineMapping = m_timelineMapping;
+  const auto prevPosition = m_position;
+  const auto prevScale = m_scale;
+  const auto prevAngle = m_angle;
+  const auto prevFlipH = m_flipH;
+  const auto prevFlipV = m_flipV;
+  const auto prevPivot = m_pivot;
+  const auto prevTransforms = frameTransforms(this->userData());
+
   Layer::setUserData(userData);
   readPropertiesFromUserData();
-  if (sprite() && (previous != m_animationStates ||
-                   previousTransforms != frameTransforms(this->userData())))
-    renderAllCels();
+
+  if (!sprite())
+    return;
+
+  const auto newTransforms = frameTransforms(this->userData());
+  const bool layerPropsChanged =
+    (prevAnimationStates != m_animationStates || prevTimelineMapping != m_timelineMapping ||
+     prevPosition != m_position || prevScale != m_scale || prevAngle != m_angle ||
+     prevFlipH != m_flipH || prevFlipV != m_flipV || prevPivot != m_pivot);
+  const bool transformsChanged = (prevTransforms != newTransforms);
+
+  if (!layerPropsChanged && !transformsChanged)
+    return;
+
+  if (cels().empty())
+    return;
+
+  auto prevTransformForFrame = [&](frame_t f) -> FrameTransform {
+    auto it = prevTransforms.find(f);
+    if (it != prevTransforms.end())
+      return it->second;
+    return FrameTransform{ prevPosition, prevScale, prevAngle, prevFlipH, prevFlipV };
+  };
+
+  auto tryTranslateMissingSource = [&](frame_t f) {
+    if (prevAnimationStates != m_animationStates || prevTimelineMapping != m_timelineMapping ||
+        prevPivot != m_pivot) {
+      return;
+    }
+    Cel* c = cel(f);
+    if (!c)
+      return;
+    const FrameTransform prevTr = prevTransformForFrame(f);
+    const FrameTransform newTr = transformForFrame(f);
+    if (prevTr.scale != newTr.scale || prevTr.angle != newTr.angle ||
+        prevTr.flipH != newTr.flipH || prevTr.flipV != newTr.flipV) {
+      return;
+    }
+    const gfx::Point delta(
+      static_cast<int>(std::floor(newTr.position.x)) -
+        static_cast<int>(std::floor(prevTr.position.x)),
+      static_cast<int>(std::floor(newTr.position.y)) -
+        static_cast<int>(std::floor(prevTr.position.y)));
+    if (delta == gfx::Point(0, 0))
+      return;
+    if (c->data()->refs() > 1) {
+      auto data = std::make_shared<CelData>(*c->data());
+      c->setDataRef(data);
+    }
+    c->setPosition(c->position() + delta);
+  };
+
+  const frame_t totalFrames = sprite()->totalFrames();
+  if (!layerPropsChanged) {
+    std::vector<frame_t> changedFrames;
+    changedFrames.reserve(prevTransforms.size() + newTransforms.size());
+    for (const auto& [f, tr] : prevTransforms) {
+      if (f < 0 || f >= totalFrames)
+        continue;
+      auto it = newTransforms.find(f);
+      if (it == newTransforms.end() || it->second != tr)
+        changedFrames.push_back(f);
+    }
+    for (const auto& [f, tr] : newTransforms) {
+      if (f < 0 || f >= totalFrames)
+        continue;
+      if (prevTransforms.find(f) == prevTransforms.end())
+        changedFrames.push_back(f);
+    }
+    for (const frame_t f : changedFrames) {
+      if (cel(f) != nullptr) {
+        if (!renderCel(f, mapTimelineFrame(f)))
+          tryTranslateMissingSource(f);
+      }
+    }
+  }
+  else {
+    if (!renderAllCelsImpl()) {
+      for (frame_t f = 0; f < totalFrames; ++f) {
+        if (cel(f) != nullptr && !compositeSourceFrame(mapTimelineFrame(f)))
+          tryTranslateMissingSource(f);
+      }
+    }
+  }
 }
 
 void LayerSmartObject::syncPropertiesToUserData()
@@ -898,6 +1065,8 @@ void LayerSmartObject::syncPropertiesToUserData()
   props["src_w"] = int32_t(m_sourceSize.w);
   props["src_h"] = int32_t(m_sourceSize.h);
   props["last_modified"] = int64_t(m_lastModifiedTime);
+  if (m_hadCels)
+    props["had_cels"] = true;
 }
 
 void LayerSmartObject::readPropertiesFromUserData()
@@ -914,9 +1083,14 @@ void LayerSmartObject::readPropertiesFromUserData()
     if (p == props.end()) return def;
     if (auto v = std::get_if<double>(&p->second)) return *v;
     if (auto v = std::get_if<float>(&p->second)) return static_cast<double>(*v);
-    if (auto v = std::get_if<int32_t>(&p->second)) return static_cast<double>(*v);
+    if (auto v = std::get_if<int8_t>(&p->second)) return static_cast<double>(*v);
+    if (auto v = std::get_if<uint8_t>(&p->second)) return static_cast<double>(*v);
     if (auto v = std::get_if<int16_t>(&p->second)) return static_cast<double>(*v);
+    if (auto v = std::get_if<uint16_t>(&p->second)) return static_cast<double>(*v);
+    if (auto v = std::get_if<int32_t>(&p->second)) return static_cast<double>(*v);
+    if (auto v = std::get_if<uint32_t>(&p->second)) return static_cast<double>(*v);
     if (auto v = std::get_if<int64_t>(&p->second)) return static_cast<double>(*v);
+    if (auto v = std::get_if<uint64_t>(&p->second)) return static_cast<double>(*v);
     return def;
   };
 
@@ -924,16 +1098,28 @@ void LayerSmartObject::readPropertiesFromUserData()
     auto p = props.find(key);
     if (p == props.end()) return def;
     if (auto v = std::get_if<bool>(&p->second)) return *v;
+    if (auto v = std::get_if<int8_t>(&p->second)) return (*v != 0);
+    if (auto v = std::get_if<uint8_t>(&p->second)) return (*v != 0);
+    if (auto v = std::get_if<int16_t>(&p->second)) return (*v != 0);
+    if (auto v = std::get_if<uint16_t>(&p->second)) return (*v != 0);
     if (auto v = std::get_if<int32_t>(&p->second)) return (*v != 0);
+    if (auto v = std::get_if<uint32_t>(&p->second)) return (*v != 0);
+    if (auto v = std::get_if<int64_t>(&p->second)) return (*v != 0);
+    if (auto v = std::get_if<uint64_t>(&p->second)) return (*v != 0);
     return def;
   };
 
   auto get_int = [&](const char* key, int def) -> int {
     auto p = props.find(key);
     if (p == props.end()) return def;
-    if (auto v = std::get_if<int32_t>(&p->second)) return *v;
+    if (auto v = std::get_if<int8_t>(&p->second)) return *v;
+    if (auto v = std::get_if<uint8_t>(&p->second)) return *v;
     if (auto v = std::get_if<int16_t>(&p->second)) return *v;
+    if (auto v = std::get_if<uint16_t>(&p->second)) return static_cast<int>(*v);
+    if (auto v = std::get_if<int32_t>(&p->second)) return *v;
+    if (auto v = std::get_if<uint32_t>(&p->second)) return static_cast<int>(*v);
     if (auto v = std::get_if<int64_t>(&p->second)) return static_cast<int>(*v);
+    if (auto v = std::get_if<uint64_t>(&p->second)) return static_cast<int>(*v);
     return def;
   };
 
@@ -986,6 +1172,8 @@ void LayerSmartObject::readPropertiesFromUserData()
     else if (auto v = std::get_if<int32_t>(&pMod->second))
       m_lastModifiedTime = static_cast<uint64_t>(*v);
   }
+
+  m_hadCels = get_bool("had_cels", m_hadCels);
 }
 
 ImageRef LayerSmartObject::compositeSourceFrame(frame_t linkedFrame) const
@@ -1039,13 +1227,66 @@ struct CornerBounds {
   gfx::PointF transformed[4];
 };
 
+struct AngleSnapInfo {
+  bool isRightAngle = false;
+  bool isZeroAngle = false;
+  int angleInt = 0;
+};
+
+static AngleSnapInfo analyzeAngle(double angle)
+{
+  AngleSnapInfo info;
+  const double normAngle = std::fmod(std::abs(angle), 360.0);
+  if (normAngle < 1e-9) {
+    info.isRightAngle = true;
+    info.isZeroAngle = true;
+    info.angleInt = 0;
+    return info;
+  }
+  const double rem90 = std::fmod(normAngle, 90.0);
+  if (rem90 < 0.001 || std::abs(rem90 - 90.0) < 0.001) {
+    info.isRightAngle = true;
+    int angleInt = static_cast<int>(std::round(normAngle)) % 360;
+    if (angle < 0.0 && angleInt != 0)
+      angleInt = 360 - angleInt;
+    info.angleInt = angleInt;
+    info.isZeroAngle = (angleInt == 0);
+  }
+  return info;
+}
+
 static CornerBounds calcCornerBounds(int W, int H, const gfx::PointF& pivotNorm,
                                      double scaleX, double scaleY, double angle)
 {
+  const AngleSnapInfo angleInfo = analyzeAngle(angle);
   const gfx::PointF pivot(pivotNorm.x * W, pivotNorm.y * H);
-  const double rad = angle * (3.14159265358979323846 / 180.0);
-  const double cosA = LayerSmartObject::snap_affine(std::cos(rad));
-  const double sinA = LayerSmartObject::snap_affine(std::sin(rad));
+  double cosA = 1.0;
+  double sinA = 0.0;
+  if (angleInfo.isRightAngle) {
+    switch (angleInfo.angleInt) {
+      case 90:
+        cosA = 0.0;
+        sinA = 1.0;
+        break;
+      case 180:
+        cosA = -1.0;
+        sinA = 0.0;
+        break;
+      case 270:
+        cosA = 0.0;
+        sinA = -1.0;
+        break;
+      default:
+        cosA = 1.0;
+        sinA = 0.0;
+        break;
+    }
+  }
+  else {
+    const double rad = angle * (3.14159265358979323846 / 180.0);
+    cosA = LayerSmartObject::snap_affine(std::cos(rad));
+    sinA = LayerSmartObject::snap_affine(std::sin(rad));
+  }
 
   const gfx::PointF corners[4] = {
     gfx::PointF(0.0, 0.0),
@@ -1079,18 +1320,11 @@ static CornerBounds calcCornerBounds(int W, int H, const gfx::PointF& pivotNorm,
   minY = LayerSmartObject::snap_affine(minY);
   maxY = LayerSmartObject::snap_affine(maxY);
 
-  const double normAngle = std::fmod(std::abs(angle), 360.0);
-  const double rem90 = std::fmod(normAngle, 90.0);
-  const bool isRightAngle = (rem90 < 0.001 || std::abs(rem90 - 90.0) < 0.001);
-
-  if (isRightAngle) {
+  if (angleInfo.isRightAngle) {
     int targetWs = std::max(1, static_cast<int>(std::round(W * std::abs(scaleX))));
     int targetHs = std::max(1, static_cast<int>(std::round(H * std::abs(scaleY))));
-    int angleInt = static_cast<int>(std::round(normAngle)) % 360;
-    if (angle < 0.0 && angleInt != 0)
-      angleInt = 360 - angleInt;
 
-    if (angleInt == 90 || angleInt == 270) {
+    if (angleInfo.angleInt == 90 || angleInfo.angleInt == 270) {
       b.dstW = targetHs;
       b.dstH = targetWs;
     }
@@ -1110,30 +1344,80 @@ static CornerBounds calcCornerBounds(int W, int H, const gfx::PointF& pivotNorm,
   return b;
 }
 
-void LayerSmartObject::renderTransformedImage(const Image* srcImg,
+gfx::Point LayerSmartObject::calcTransformedCelPosition(int srcW,
+                                                      int srcH,
+                                                      const FrameTransform& transform) const
+{
+  if (srcW <= 0 || srcH <= 0) {
+    return gfx::Point(static_cast<int>(std::floor(transform.position.x)),
+                      static_cast<int>(std::floor(transform.position.y)));
+  }
+
+  if (analyzeAngle(transform.angle).isZeroAngle) {
+    return gfx::Point(static_cast<int>(std::floor(transform.position.x)),
+                      static_cast<int>(std::floor(transform.position.y)));
+  }
+
+  const double absScaleX = std::abs(transform.scale.x);
+  const double absScaleY = std::abs(transform.scale.y);
+  const CornerBounds b =
+    calcCornerBounds(srcW, srcH, m_pivot, absScaleX, absScaleY, transform.angle);
+  return gfx::Point(static_cast<int>(std::floor(transform.position.x + b.localX)),
+                    static_cast<int>(std::floor(transform.position.y + b.localY)));
+}
+
+gfx::Rect LayerSmartObject::calcTransformedCelBounds(int srcW,
+                                                   int srcH,
+                                                   const FrameTransform& transform) const
+{
+  const int posX = static_cast<int>(std::floor(transform.position.x));
+  const int posY = static_cast<int>(std::floor(transform.position.y));
+  if (srcW <= 0 || srcH <= 0)
+    return gfx::Rect(posX, posY, 0, 0);
+
+  const double absScaleX = std::abs(transform.scale.x);
+  const double absScaleY = std::abs(transform.scale.y);
+  if (analyzeAngle(transform.angle).isZeroAngle) {
+    const int targetW = std::max(1, static_cast<int>(std::round(srcW * absScaleX)));
+    const int targetH = std::max(1, static_cast<int>(std::round(srcH * absScaleY)));
+    return gfx::Rect(posX, posY, targetW, targetH);
+  }
+
+  const CornerBounds b =
+    calcCornerBounds(srcW, srcH, m_pivot, absScaleX, absScaleY, transform.angle);
+  return gfx::Rect(static_cast<int>(std::floor(transform.position.x + b.localX)),
+                   static_cast<int>(std::floor(transform.position.y + b.localY)),
+                   b.dstW,
+                   b.dstH);
+}
+
+bool LayerSmartObject::renderTransformedImage(const Image* srcImg,
                                               ImageRef& dstImg,
                                               gfx::Point& celPos,
-                                              const FrameTransform& transform) const
+                                              const FrameTransform& transform,
+                                              bool fastMode) const
 {
   if (!srcImg)
-    return;
+    return false;
 
   const int W = srcImg->width();
   const int H = srcImg->height();
   if (W <= 0 || H <= 0)
-    return;
+    return false;
+
+  const AngleSnapInfo angleInfo = analyzeAngle(transform.angle);
 
   // 1. Identity transform: bit-identical copy
   const bool isIdentity = (std::abs(transform.scale.x - 1.0) < 1e-9 &&
                            std::abs(transform.scale.y - 1.0) < 1e-9 &&
-                           std::fmod(std::abs(transform.angle), 360.0) < 1e-9 &&
+                           angleInfo.isZeroAngle &&
                            !transform.flipH &&
                            !transform.flipV);
   if (isIdentity) {
     dstImg.reset(Image::createCopy(srcImg));
     celPos = gfx::Point(static_cast<int>(std::floor(transform.position.x)),
                         static_cast<int>(std::floor(transform.position.y)));
-    return;
+    return true;
   }
 
   // 2. Base image with flips applied (folding negative scale signs)
@@ -1160,20 +1444,18 @@ void LayerSmartObject::renderTransformedImage(const Image* srcImg,
     baseImg.reset(Image::createCopy(srcImg));
   }
 
-  const double normAngle = std::fmod(std::abs(transform.angle), 360.0);
-
   // 3. Flips only (no scale, no rotation)
-  if (normAngle < 1e-9 &&
+  if (angleInfo.isZeroAngle &&
       std::abs(absScaleX - 1.0) < 1e-9 &&
       std::abs(absScaleY - 1.0) < 1e-9) {
     dstImg = baseImg;
     celPos = gfx::Point(static_cast<int>(std::floor(transform.position.x)),
                         static_cast<int>(std::floor(transform.position.y)));
-    return;
+    return true;
   }
 
   // 4. Scaling only (no rotation)
-  if (normAngle < 1e-9) {
+  if (angleInfo.isZeroAngle) {
     int targetW = std::max(1, static_cast<int>(std::round(W * absScaleX)));
     int targetH = std::max(1, static_cast<int>(std::round(H * absScaleY)));
 
@@ -1187,18 +1469,13 @@ void LayerSmartObject::renderTransformedImage(const Image* srcImg,
 
     celPos = gfx::Point(static_cast<int>(std::floor(transform.position.x)),
                         static_cast<int>(std::floor(transform.position.y)));
-    return;
+    return true;
   }
 
   // 5. Orthogonal right-angle rotation with arbitrary scale
-  const double rem90 = std::fmod(normAngle, 90.0);
-  const bool isRightAngle = (rem90 < 0.001 || std::abs(rem90 - 90.0) < 0.001);
-
+  const bool isRightAngle = angleInfo.isRightAngle;
   if (isRightAngle) {
-    int angleInt = static_cast<int>(std::round(normAngle)) % 360;
-    if (transform.angle < 0.0 && angleInt != 0) {
-      angleInt = 360 - angleInt;
-    }
+    const int angleInt = angleInfo.angleInt;
 
     int targetW = std::max(1, static_cast<int>(std::round(W * absScaleX)));
     int targetH = std::max(1, static_cast<int>(std::round(H * absScaleY)));
@@ -1225,22 +1502,22 @@ void LayerSmartObject::renderTransformedImage(const Image* srcImg,
 
     if (angleInt == 0) {
       dstImg = scaledImg;
-      return;
+      return true;
     }
     else if (angleInt == 90) {
       dstImg.reset(Image::create(baseImg->pixelFormat(), targetH, targetW));
       doc::rotate_image(scaledImg.get(), dstImg.get(), 90);
-      return;
+      return true;
     }
     else if (angleInt == 180) {
       dstImg.reset(Image::create(baseImg->pixelFormat(), targetW, targetH));
       doc::rotate_image(scaledImg.get(), dstImg.get(), 180);
-      return;
+      return true;
     }
     else if (angleInt == 270) {
       dstImg.reset(Image::create(baseImg->pixelFormat(), targetH, targetW));
       doc::rotate_image(scaledImg.get(), dstImg.get(), -90);
-      return;
+      return true;
     }
   }
 
@@ -1262,7 +1539,7 @@ void LayerSmartObject::renderTransformedImage(const Image* srcImg,
   const double fx3 = fx2 + fx4 - fx1;
   const double fy3 = fy2 + fy4 - fy1;
 
-  if (isRightAngle) {
+  if (fastMode || isRightAngle) {
     doc::algorithm::parallelogram(dstImg.get(),
                                   baseImg.get(),
                                   nullptr,
@@ -1296,6 +1573,7 @@ void LayerSmartObject::renderTransformedImage(const Image* srcImg,
                                     static_cast<int>(std::round(fy4)));
     }
   }
+  return true;
 }
 
 bool LayerSmartObject::renderCel(frame_t hostFrame)
@@ -1311,24 +1589,18 @@ bool LayerSmartObject::renderCel(frame_t hostFrame, frame_t linkedFrame)
 
   ImageRef dstImg;
   gfx::Point celPos;
-  renderTransformedImage(srcImg.get(), dstImg, celPos, transformForFrame(hostFrame));
-  if (!dstImg)
+  if (!renderTransformedImage(
+        srcImg.get(), dstImg, celPos, transformForFrame(hostFrame)) ||
+      !dstImg)
     return false;
 
   Cel* c = cel(hostFrame);
   if (c) {
     if (c->data()->refs() > 1 &&
-        (!m_animationStates.empty() || !frameTransforms(userData()).empty())) {
+        (!m_animationStates.empty() || !frameTransformProperties(userData()).empty() ||
+         c->link() != nullptr)) {
       auto data = std::make_shared<CelData>(*c->data());
       c->setDataRef(data);
-    }
-    else if (c->link()) {
-      removeCel(c);
-      delete c;
-      c = new Cel(hostFrame, dstImg);
-      c->setPosition(celPos);
-      addCel(c);
-      return true;
     }
     c->data()->setImage(dstImg, this);
     c->setPosition(celPos);
@@ -1343,22 +1615,52 @@ bool LayerSmartObject::renderCel(frame_t hostFrame, frame_t linkedFrame)
 
 void LayerSmartObject::renderAllCels()
 {
-  if (sprite()) {
-    syncFrames(sprite()->totalFrames());
-    if (!m_animationStates.empty() || !frameTransforms(userData()).empty())
-      return;
-  }
-  else if (cels().empty()) {
-    renderCel(frame_t(0), frame_t(0));
-    return;
-  }
+  renderAllCelsImpl();
+}
 
-  for (Cel* c : cels()) {
-    if (c && c->link() == nullptr) {
-      frame_t lf = mapTimelineFrame(c->frame());
-      renderCel(c->frame(), lf);
+bool LayerSmartObject::renderAllCelsImpl()
+{
+  bool allOk = true;
+  if (sprite()) {
+    if (cels().empty()) {
+      if (m_hadCels)
+        return true;
+      syncFrames(sprite()->totalFrames());
+      if (!m_animationStates.empty() || !frameTransformProperties(userData()).empty())
+        return !cels().empty();
+    }
+    else if (!m_animationStates.empty() || !frameTransformProperties(userData()).empty()) {
+      const frame_t totalFrames = sprite()->totalFrames();
+      for (frame_t f = 0; f < totalFrames; ++f) {
+        if (cel(f) != nullptr) {
+          if (!renderCel(f, mapTimelineFrame(f)))
+            allOk = false;
+        }
+      }
+      return allOk;
     }
   }
+  else if (cels().empty()) {
+    if (m_hadCels)
+      return true;
+    return renderCel(frame_t(0), frame_t(0));
+  }
+
+  std::vector<frame_t> framesToRender;
+  framesToRender.reserve(cels().size());
+  for (Cel* c : cels()) {
+    if (!c)
+      continue;
+    Cel* link = c->link();
+    if (!link || mapTimelineFrame(link->frame()) != mapTimelineFrame(c->frame()))
+      framesToRender.push_back(c->frame());
+  }
+  for (const frame_t f : framesToRender) {
+    frame_t lf = mapTimelineFrame(f);
+    if (!renderCel(f, lf))
+      allOk = false;
+  }
+  return allOk;
 }
 
 } // namespace doc

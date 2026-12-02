@@ -298,6 +298,11 @@ void ToolLoopManager::doLoopStep(bool lastStep)
     m_toolLoop->updateDirtyArea(m_dirtyArea);
   }
 
+  if (m_toolLoop->getInk()->isPaint() && (!m_dirtyArea.isEmpty() || lastStep)) {
+    m_toolLoop->recordStep(
+      { main_stroke, strokes, m_dirtyArea, m_toolLoop->getTracePolicy(), fillStrokes });
+  }
+
   TOOL_TRACE("ToolLoopManager::doLoopStep dirtyArea", m_dirtyArea.bounds());
 }
 

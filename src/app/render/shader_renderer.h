@@ -15,6 +15,8 @@
 
   #include "include/core/SkRefCnt.h"
 
+  #include <vector>
+
 class SkCanvas;
 class SkRuntimeEffect;
 
@@ -45,6 +47,12 @@ public:
 
   void setSelectedLayer(const doc::Layer* layer) override;
   void setPreviewImage(const doc::Layer* layer,
+                       const doc::frame_t frame,
+                       const doc::Image* image,
+                       const doc::Tileset* tileset,
+                       const gfx::Point& pos,
+                       const doc::BlendMode blendMode) override;
+  void addPreviewImage(const doc::Layer* layer,
                        const doc::frame_t frame,
                        const doc::Image* image,
                        const doc::Tileset* tileset,
@@ -89,7 +97,7 @@ private:
                  const int opacity,
                  const doc::BlendMode blendMode);
 
-  bool checkIfWeShouldUsePreview(const doc::Cel* cel) const;
+  const render::PreviewImage* findPreviewForCel(const doc::Cel* cel) const;
   void afterBackgroundLayerIsPainted();
 
   Properties m_properties;
@@ -100,14 +108,7 @@ private:
   sk_sp<SkRuntimeEffect> m_grayscaleEffect;
   const doc::Sprite* m_sprite = nullptr;
   const doc::LayerImage* m_bgLayer = nullptr;
-  // TODO these members are the same as in render::Render, we should
-  //      see a way to merge both
-  const doc::Layer* m_selectedLayer = nullptr;
-  doc::frame_t m_selectedFrame = -1;
-  const doc::Image* m_previewImage = nullptr;
-  const doc::Tileset* m_previewTileset = nullptr;
-  gfx::Point m_previewPos;
-  doc::BlendMode m_previewBlendMode = doc::BlendMode::NORMAL;
+  std::vector<render::PreviewImage> m_previews;
 
   // Palette of 256 colors (useful for the indexed shader to set all
   // colors outside the valid range as transparent RGBA=0 values)

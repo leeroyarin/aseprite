@@ -22,11 +22,8 @@
 #include "filters/tiled_mode.h"
 #include "gfx/point.h"
 #include "gfx/rect.h"
+#include "gfx/region.h"
 #include "render/gradient.h"
-
-namespace gfx {
-class Region;
-}
 
 namespace doc {
 class Image;
@@ -59,6 +56,14 @@ class Symmetry;
 class Tool;
 
 using namespace doc;
+
+struct ToolLoopStep {
+  Stroke mainStroke;
+  Strokes strokes;
+  gfx::Region dirtyArea;
+  TracePolicy tracePolicy;
+  bool fillStrokes;
+};
 
 // Interface to communicate the sprite editor with the tool when the user
 // starts using a tool to paint, select, pick color, etc.
@@ -278,6 +283,8 @@ public:
   // Used to restore the sprite status temporarily in case we want to
   // access its original state in the middle of a ToolLoop.
   virtual ExpandCelCanvas* expandCelCanvas() const = 0;
+
+  virtual void recordStep(const ToolLoopStep& step) {}
 };
 
 } // namespace tools

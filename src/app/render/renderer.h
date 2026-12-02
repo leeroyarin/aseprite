@@ -75,6 +75,12 @@ public:
                                const doc::Tileset* tileset,
                                const gfx::Point& pos,
                                const doc::BlendMode blendMode) = 0;
+  virtual void addPreviewImage(const doc::Layer* layer,
+                               const doc::frame_t frame,
+                               const doc::Image* image,
+                               const doc::Tileset* tileset,
+                               const gfx::Point& pos,
+                               const doc::BlendMode blendMode) = 0;
   virtual void removePreviewImage() = 0;
   virtual void setExtraImage(render::ExtraType type,
                              const doc::Cel* cel,

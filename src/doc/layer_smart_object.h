@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 
 namespace doc {
@@ -113,8 +114,15 @@ public:
     double angle;
     bool flipH;
     bool flipV;
+    bool operator==(const FrameTransform& other) const
+    {
+      return position == other.position && scale == other.scale && angle == other.angle &&
+             flipH == other.flipH && flipV == other.flipV;
+    }
+    bool operator!=(const FrameTransform& other) const { return !(*this == other); }
   };
   FrameTransform transformForFrame(frame_t frame) const;
+  static std::map<frame_t, FrameTransform> frameTransforms(const UserData& ud);
   void writeFrameTransform(UserData& data, frame_t frame, const FrameTransform& transform) const;
 
   // Timeline synchronization & frame mapping
@@ -161,10 +169,22 @@ public:
   static void setDetachedDoc(const std::string& filepath, Document* doc, uint64_t timestamp = 0);
   static void clearDetachedDocsCache();
 
-private:
-  void renderTransformedImage(const Image* srcImg, ImageRef& dstImg, gfx::Point& celPos,
-                              const FrameTransform& transform) const;
+  // Rendering & transform helpers
   ImageRef compositeSourceFrame(frame_t linkedFrame) const;
+  bool renderTransformedImage(const Image* srcImg,
+                              ImageRef& dstImg,
+                              gfx::Point& celPos,
+                              const FrameTransform& transform,
+                              bool fastMode = false) const;
+  gfx::Point calcTransformedCelPosition(int srcW,
+                                        int srcH,
+                                        const FrameTransform& transform) const;
+  gfx::Rect calcTransformedCelBounds(int srcW,
+                                     int srcH,
+                                     const FrameTransform& transform) const;
+
+private:
+  bool renderAllCelsImpl();
 
   std::string m_filepath;
   gfx::PointF m_position;       // Canvas placement translation (X, Y)
@@ -178,6 +198,7 @@ private:
   gfx::Size m_sourceSize;       // Linked document canvas size (width, height)
   uint64_t m_lastModifiedTime;  // Timestamp on disk when last loaded/synchronized
   mutable Document* m_linkedDoc;// Detached document pointer (cached, non-owning)
+  bool m_hadCels = false;
 };
 
 } // namespace doc

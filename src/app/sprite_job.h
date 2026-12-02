@@ -15,6 +15,7 @@
 #include "app/tx.h"
 #include "render/task_delegate.h"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -75,6 +76,7 @@ private:
   // startJob(). Anyway you can just extended the SpriteJob and
   // override onJob().
   std::function<void(Tx&)> m_callback;
+  std::atomic<bool> m_failed{ false };
 };
 
 } // namespace app

@@ -145,6 +145,16 @@ void EditorRender::setPreviewImage(const doc::Layer* layer,
   m_renderer->setPreviewImage(layer, frame, image, tileset, pos, blendMode);
 }
 
+void EditorRender::addPreviewImage(const doc::Layer* layer,
+                                   const doc::frame_t frame,
+                                   const doc::Image* image,
+                                   const doc::Tileset* tileset,
+                                   const gfx::Point& pos,
+                                   const doc::BlendMode blendMode)
+{
+  m_renderer->addPreviewImage(layer, frame, image, tileset, pos, blendMode);
+}
+
 void EditorRender::removePreviewImage()
 {
   m_renderer->removePreviewImage();

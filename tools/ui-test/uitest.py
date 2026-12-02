@@ -36,8 +36,15 @@ class UiTest:
         self.cmd_dir = os.path.join(self.workdir, "ipc")
         os.makedirs(self.cmd_dir, exist_ok=True)
         # Private copy of the binary so a rebuild never hits a locked exe.
+        if not exe and os.environ.get("ASEPRITE_EXE"):
+            exe = os.environ["ASEPRITE_EXE"]
         src_bin = os.path.dirname(exe) if exe else os.path.join(REPO, "build", "bin")
-        exe_name = os.path.basename(exe) if exe else "aseprite.exe"
+        if exe:
+            exe_name = os.path.basename(exe)
+        elif os.path.isfile(os.path.join(src_bin, "aseprite.exe")):
+            exe_name = "aseprite.exe"
+        else:
+            exe_name = "aseprite"
         self.bin_dir = os.path.join(self.workdir, "bin")
         if not os.path.isdir(self.bin_dir):
             shutil.copytree(src_bin, self.bin_dir, ignore=shutil.ignore_patterns(

@@ -39,6 +39,8 @@
 #include "render/quantization.h"
 #include "render/render.h"
 
+#include <algorithm>
+
 namespace app { namespace script {
 
 using namespace doc;
@@ -1190,6 +1192,8 @@ void register_layer_class(lua_State* L)
   if (!s_smartHooksInitialized) {
     s_smartHooksInitialized = true;
     doc::LayerSmartObject::setSourceDocLoader([](const std::string& path) -> doc::Document* {
+      if (!base::is_file(path))
+        return nullptr;
       return load_document(nullptr, path);
     });
     doc::LayerSmartObject::setCompositeRenderer([](doc::Document* srcDoc, frame_t linkedFrame, const doc::Sprite* hostSprite) -> doc::ImageRef {
@@ -1205,12 +1209,16 @@ void register_layer_class(lua_State* L)
 
       if (hostSprite && (hostSprite->pixelFormat() != spr->pixelFormat() ||
                          hostSprite->pixelFormat() == IMAGE_INDEXED)) {
+        const frame_t hostFrame = std::clamp<doc::frame_t>(
+          linkedFrame,
+          doc::frame_t(0),
+          std::max<doc::frame_t>(0, hostSprite->totalFrames() - 1));
         doc::ImageRef converted(
           render::convert_pixel_format(img.get(),
                                        nullptr,
                                        hostSprite->pixelFormat(),
                                        render::Dithering(),
-                                       hostSprite->rgbMap(linkedFrame),
+                                       hostSprite->rgbMap(hostFrame),
                                        spr->palette(linkedFrame),
                                        (spr->backgroundLayer() ? true : false),
                                        hostSprite->transparentColor()));

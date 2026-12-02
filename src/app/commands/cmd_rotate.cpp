@@ -11,9 +11,10 @@
 
 #include "app/app.h"
 #include "app/cmd/set_cel_bounds.h"
-#include "app/cmd/set_smart_object_transform.h"
+#include "app/cmd/set_user_data.h"
 #include "app/commands/cmd_rotate.h"
 #include "app/commands/params.h"
+#include "app/console.h"
 #include "app/doc_api.h"
 #include "app/i18n/strings.h"
 #include "app/modules/gui.h"
@@ -24,14 +25,17 @@
 #include "app/ui/status_bar.h"
 #include "app/ui/timeline/timeline.h"
 #include "app/ui/toolbar.h"
+#include "app/util/layer_utils.h"
 #include "base/convert_to.h"
 #include "doc/cel.h"
 #include "doc/cels_range.h"
+#include "doc/document.h"
 #include "doc/image.h"
 #include "doc/layer.h"
 #include "doc/layer_smart_object.h"
 #include "doc/mask.h"
 #include "doc/sprite.h"
+#include "view/cels.h"
 
 #include <algorithm>
 #include <cmath>
@@ -70,6 +74,7 @@ class RotateJob : public SpriteJob {
   int m_angle;
   CelList m_cels;
   std::vector<doc::LayerSmartObject*> m_smartLayers;
+  std::vector<doc::frame_t> m_targetFrames;
   bool m_rotateSprite;
 
 public:
@@ -79,11 +84,13 @@ public:
             int angle,
             const CelList& cels,
             const std::vector<doc::LayerSmartObject*>& smartLayers,
+            const std::vector<doc::frame_t>& targetFrames,
             const bool rotateSprite,
             const bool showProgress)
     : SpriteJob(ctx, doc, jobName, showProgress)
     , m_cels(cels)
     , m_smartLayers(smartLayers)
+    , m_targetFrames(targetFrames)
     , m_rotateSprite(rotateSprite)
   {
     m_angle = angle;
@@ -166,50 +173,86 @@ protected:
       if (!sm)
         continue;
 
-      const double newAngle = wrap_angle_deg(sm->angle() + m_angle);
-      gfx::PointF newPos = sm->position();
-
       if (m_rotateSprite) {
-        double srcW = static_cast<double>(sm->sourceSize().w);
-        double srcH = static_cast<double>(sm->sourceSize().h);
-        if ((srcW <= 0.0 || srcH <= 0.0) && !sm->cels().empty()) {
-          if (doc::Cel* c0 = sm->cels().front()) {
-            if (c0->image()) {
-              srcW = static_cast<double>(c0->image()->width());
-              srcH = static_cast<double>(c0->image()->height());
+        int srcW = sm->sourceSize().w;
+        int srcH = sm->sourceSize().h;
+        if (srcW <= 0 || srcH <= 0) {
+          if (doc::Document* srcDoc = sm->linkedDoc()) {
+            if (doc::Sprite* srcSpr = srcDoc->sprite()) {
+              srcW = srcSpr->width();
+              srcH = srcSpr->height();
             }
           }
         }
-        const double ox = sm->pivot().x * srcW;
-        const double oy = sm->pivot().y * srcH;
-        const double px = sm->position().x + ox;
-        const double py = sm->position().y + oy;
-        double npx = px;
-        double npy = py;
-        switch (m_angle) {
-          case 180:
-            npx = sprite()->width() - px;
-            npy = sprite()->height() - py;
-            break;
-          case 90:
-            npx = sprite()->height() - py;
-            npy = px;
-            break;
-          case -90:
-            npx = py;
-            npy = sprite()->width() - px;
-            break;
+        if ((srcW <= 0 || srcH <= 0) && !sm->cels().empty()) {
+          if (doc::Cel* c0 = sm->cels().front()) {
+            if (c0->image()) {
+              srcW = c0->image()->width();
+              srcH = c0->image()->height();
+            }
+          }
         }
-        newPos = gfx::PointF(npx - ox, npy - oy);
-      }
 
-      tx(new cmd::SetSmartObjectTransform(sm,
-                                          newPos,
-                                          sm->scale(),
-                                          newAngle,
-                                          sm->flipH(),
-                                          sm->flipV(),
-                                          sm->pivot()));
+        auto rotateTransform = [&](doc::LayerSmartObject::FrameTransform& tr) {
+          gfx::Rect preBounds = sm->calcTransformedCelBounds(srcW, srcH, tr);
+          rotate_rect(preBounds);
+          tr.angle = doc::LayerSmartObject::snap_affine(wrap_angle_deg(tr.angle + m_angle));
+          doc::LayerSmartObject::FrameTransform zeroPosTr = tr;
+          zeroPosTr.position = gfx::PointF(0.0, 0.0);
+          const gfx::Point localOffset = sm->calcTransformedCelPosition(srcW, srcH, zeroPosTr);
+          tr.position = doc::LayerSmartObject::snap_affine(
+            gfx::PointF(preBounds.origin()) - gfx::PointF(localOffset));
+        };
+
+        doc::UserData data = sm->userData();
+        doc::LayerSmartObject::FrameTransform globalTr{
+          sm->position(), sm->scale(), sm->angle(), sm->flipH(), sm->flipV()
+        };
+        rotateTransform(globalTr);
+        auto& props = data.properties("smart_object");
+        props["pos_x"] = globalTr.position.x;
+        props["pos_y"] = globalTr.position.y;
+        props["angle"] = globalTr.angle;
+
+        const auto perFrame = doc::LayerSmartObject::frameTransforms(data);
+        for (const auto& [f, origTr] : perFrame) {
+          auto tr = origTr;
+          rotateTransform(tr);
+          sm->writeFrameTransform(data, f, tr);
+        }
+
+        tx(new cmd::SetUserData(sm, data, document()));
+      }
+      else {
+        doc::UserData data = sm->userData();
+        bool modified = false;
+        if (sprite()->totalFrames() == 1 && !m_targetFrames.empty() &&
+            sm->cel(doc::frame_t(0))) {
+          auto& props = data.properties("smart_object");
+          props["angle"] =
+            doc::LayerSmartObject::snap_affine(wrap_angle_deg(sm->angle() + m_angle));
+          const auto perFrame = doc::LayerSmartObject::frameTransforms(data);
+          auto it = perFrame.find(doc::frame_t(0));
+          if (it != perFrame.end()) {
+            auto tr = it->second;
+            tr.angle = doc::LayerSmartObject::snap_affine(wrap_angle_deg(tr.angle + m_angle));
+            sm->writeFrameTransform(data, doc::frame_t(0), tr);
+          }
+          modified = true;
+        }
+        else {
+          for (doc::frame_t f : m_targetFrames) {
+            if (!sm->cel(f))
+              continue;
+            auto tr = sm->transformForFrame(f);
+            tr.angle = doc::LayerSmartObject::snap_affine(wrap_angle_deg(tr.angle + m_angle));
+            sm->writeFrameTransform(data, f, tr);
+            modified = true;
+          }
+        }
+        if (modified)
+          tx(new cmd::SetUserData(sm, data, document()));
+      }
     }
 
     // rotate mask
@@ -296,6 +339,7 @@ void RotateCommand::onExecute(Context* context)
     Doc* doc = site.document();
     CelList cels;
     std::vector<doc::LayerSmartObject*> smartLayers;
+    std::vector<doc::frame_t> targetFrames;
     bool rotateSprite = false;
 
     Timeline* timeline = App::instance()->timeline();
@@ -317,24 +361,51 @@ void RotateCommand::onExecute(Context* context)
         }
       }
 
-      cels = site.selectedUniqueCelsToEditPixels();
-
       auto addSmartIfEditable = [&](doc::Layer* lay) {
-        if (lay && lay->isSmartObject() && lay->isEditable() &&
+        if (lay && lay->isSmartObject() && lay->sprite() == site.sprite() &&
+            lay->isVisibleHierarchy() && lay->isEditableHierarchy() &&
             std::find(smartLayers.begin(), smartLayers.end(), lay) == smartLayers.end()) {
           smartLayers.push_back(static_cast<doc::LayerSmartObject*>(lay));
         }
       };
-      if (site.range().enabled()) {
-        for (doc::Layer* lay : site.range().selectedLayers())
+
+      if (site.sprite() && site.range().enabled()) {
+        view::RealRange range = site.range();
+        expand_range_groups(site.sprite(), range);
+        cels = view::get_unique_cels_to_edit_pixels(site.sprite(), range);
+
+        for (doc::Layer* lay : range.selectedLayers())
           addSmartIfEditable(lay);
+
+        const doc::frame_t totalFrames = site.sprite()->totalFrames();
+        for (doc::frame_t f : range.selectedFrames()) {
+          if (f >= 0 && f < totalFrames &&
+              std::find(targetFrames.begin(), targetFrames.end(), f) == targetFrames.end()) {
+            targetFrames.push_back(f);
+          }
+        }
       }
       else {
+        cels = site.selectedUniqueCelsToEditPixels();
         addSmartIfEditable(const_cast<doc::Layer*>(site.layer()));
+        if (site.sprite() && site.frame() >= 0 && site.frame() < site.sprite()->totalFrames())
+          targetFrames.push_back(site.frame());
       }
 
-      if (cels.empty() && smartLayers.empty()) {
-        if (context->isUIAvailable())
+      bool hasAnySmartCel = false;
+      for (doc::LayerSmartObject* sm : smartLayers) {
+        for (doc::frame_t f : targetFrames) {
+          if (sm->cel(f)) {
+            hasAnySmartCel = true;
+            break;
+          }
+        }
+        if (hasAnySmartCel)
+          break;
+      }
+
+      if (cels.empty() && !hasAnySmartCel) {
+        if (smartLayers.empty() && context->isUIAvailable())
           StatusBar::instance()->showTip(1000, Strings::statusbar_tips_all_layers_are_locked());
         return;
       }
@@ -349,8 +420,25 @@ void RotateCommand::onExecute(Context* context)
       rotateSprite = true;
     }
 
+    const bool isOrthogonal = (m_angle == 90 || m_angle == -90 || m_angle == 180);
+    if ((!cels.empty() || rotateSprite) && !isOrthogonal) {
+      if (context->isUIAvailable()) {
+        Console console;
+        console.printf("Invalid angle %d specified to rotate the image\n", m_angle);
+      }
+      return;
+    }
+
     {
-      RotateJob job(context, doc, friendlyName(), m_angle, cels, smartLayers, rotateSprite, m_ui);
+      RotateJob job(context,
+                    doc,
+                    friendlyName(),
+                    m_angle,
+                    cels,
+                    smartLayers,
+                    targetFrames,
+                    rotateSprite,
+                    m_ui);
       job.startJob();
       job.waitJob();
     }

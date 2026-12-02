@@ -51,6 +51,7 @@
 #include "doc/image.h"
 #include "doc/layer.h"
 #include "doc/mask.h"
+#include "doc/object.h"
 #include "doc/palette.h"
 #include "doc/palette_picks.h"
 #include "doc/remap.h"
@@ -64,6 +65,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <vector>
 
 namespace app {
 
@@ -652,6 +654,108 @@ private:
 //////////////////////////////////////////////////////////////////////
 // For drawing
 
+class ReplayToolLoop final : public ToolLoopBase {
+public:
+  ReplayToolLoop(Editor* editor,
+                 Site& site,
+                 const doc::Grid& grid,
+                 ToolLoopParams& params,
+                 ExpandCelCanvas& expand,
+                 Tx& tx,
+                 Mask* mask,
+                 Image* floodfillSrc,
+                 const bool filled,
+                 const bool previewFilled,
+                 const int sprayWidth,
+                 const int spraySpeed,
+                 const bool useMask,
+                 const bool hasSurfaceIsolation,
+                 const gfx::Rect& surfaceIsolation)
+    : ToolLoopBase(editor, site, grid, params)
+    , m_expand(expand)
+    , m_tx(tx)
+    , m_mask(mask)
+    , m_floodfillSrcImage(floodfillSrc)
+    , m_filled(filled)
+    , m_previewFilled(previewFilled)
+    , m_sprayWidth(sprayWidth)
+    , m_spraySpeed(spraySpeed)
+    , m_useMask(useMask)
+  {
+    m_grid = m_expand.getGrid();
+    m_celOrigin = m_expand.getCelOrigin();
+    m_maskOrigin = (!m_mask->isEmpty() ? gfx::Point(m_mask->bounds().x - m_celOrigin.x,
+                                                    m_mask->bounds().y - m_celOrigin.y) :
+                                         gfx::Point(0, 0));
+    if (!m_floodfillSrcImage)
+      m_floodfillSrcImage = const_cast<Image*>(getSrcImage());
+    m_hasSurfaceIsolation = hasSurfaceIsolation;
+    m_surfaceIsolation = surfaceIsolation;
+  }
+
+  ~ReplayToolLoop()
+  {
+    if (m_floodfillSrcImage != getSrcImage())
+      delete m_floodfillSrcImage;
+  }
+
+  void commit() override {}
+  void rollback() override {}
+
+  const Cel* getCel() override { return m_expand.getCel(); }
+  const Image* getSrcImage() override { return m_expand.getSourceCanvas(); }
+  const Image* getFloodFillSrcImage() override { return m_floodfillSrcImage; }
+  Image* getDstImage() override { return m_expand.getDestCanvas(); }
+  Tileset* getDstTileset() override { return m_expand.getDestTileset(); }
+  void validateSrcImage(const gfx::Region& rgn) override { m_expand.validateSourceCanvas(rgn); }
+  void validateDstImage(const gfx::Region& rgn) override { m_expand.validateDestCanvas(rgn); }
+  void validateDstTileset(const gfx::Region& rgn) override
+  {
+    m_expand.validateDestTileset(rgn, getIntertwine()->forceTilemapRegionToValidate());
+  }
+  void invalidateDstImage() override { m_expand.invalidateDestCanvas(); }
+  void invalidateDstImage(const gfx::Region& rgn) override
+  {
+    m_expand.invalidateDestCanvas(rgn);
+  }
+  void copyValidDstToSrcImage(const gfx::Region& rgn) override
+  {
+    m_expand.copyValidDestToSourceCanvas(rgn);
+  }
+
+  bool needsCelCoordinates() override
+  {
+    if (m_tilesMode)
+      return false;
+    return ToolLoopBase::needsCelCoordinates();
+  }
+
+  Mask* getMask() override { return m_mask; }
+  void setMask(Mask* newMask) override { m_tx(new cmd::SetMask(m_document, newMask)); }
+  gfx::Point getMaskOrigin() override { return m_maskOrigin; }
+
+  bool useMask() override { return m_useMask; }
+  bool getFilled() override { return m_filled; }
+  bool getPreviewFilled() override { return m_previewFilled; }
+  int getSprayWidth() override { return m_sprayWidth; }
+  int getSpraySpeed() override { return m_spraySpeed; }
+  void updateDirtyArea(const gfx::Region&) override {}
+
+  ExpandCelCanvas* expandCelCanvas() const override { return &m_expand; }
+
+private:
+  ExpandCelCanvas& m_expand;
+  Tx& m_tx;
+  Mask* m_mask;
+  gfx::Point m_maskOrigin;
+  Image* m_floodfillSrcImage;
+  bool m_filled;
+  bool m_previewFilled;
+  int m_sprayWidth;
+  int m_spraySpeed;
+  bool m_useMask;
+};
+
 class ToolLoopImpl final : public PaintToolLoopBase {
 public:
   ToolLoopImpl(Editor* editor,
@@ -661,7 +765,14 @@ public:
                ToolLoopParams& params,
                const bool saveLastPoint)
     : PaintToolLoopBase(editor, site, grid, context, params, saveLastPoint)
+    , m_site(site)
+    , m_params(params)
   {
+    if (m_layer) {
+      if (const doc::Cel* origCel = m_layer->cel(m_frame))
+        m_origPrimaryCelDataId = origCel->data()->id();
+    }
+
     constructor_prologue();
 
     // 'isSelectionPreview = true' if the intention is to show a preview
@@ -725,8 +836,19 @@ public:
     // getSrcImage() is a virtual member function but ToolLoopImpl is
     // marked as final to avoid not calling a derived version from
     // this destructor.
-    if (m_floodfillSrcImage != getSrcImage())
+    if (m_floodfillSrcImage && (!m_expandCelCanvas || m_floodfillSrcImage != getSrcImage()))
       delete m_floodfillSrcImage;
+  }
+
+  void recordStep(const tools::ToolLoopStep& step) override
+  {
+    if (!m_site.range().enabled())
+      return;
+
+    if (step.tracePolicy == tools::TracePolicy::Last && !m_controller->handleTracePolicy())
+      m_recordedSteps.clear();
+
+    m_recordedSteps.push_back(step);
   }
 
   // IToolLoop interface
@@ -745,7 +867,15 @@ public:
         try {
           ContextReader reader(m_context, 500);
           ContextWriter writer(reader);
+          if (m_floodfillSrcImage == m_expandCelCanvas->getSourceCanvas())
+            m_floodfillSrcImage = nullptr;
           m_expandCelCanvas->commit();
+          m_expandCelCanvas.reset();
+
+          if (m_site.range().enabled() && !m_recordedSteps.empty()) {
+            if (replayOnSelectedCels())
+              redraw = true;
+          }
         }
         catch (const LockedDocException& ex) {
           Console::showException(ex);
@@ -776,6 +906,7 @@ public:
 
   void rollback() override
   {
+    m_recordedSteps.clear();
     try {
       ContextReader reader(m_context, 500);
       ContextWriter writer(reader);
@@ -787,10 +918,22 @@ public:
     update_screen_for_document(m_document);
   }
 
-  const Cel* getCel() override { return m_expandCelCanvas->getCel(); }
-  const Image* getSrcImage() override { return m_expandCelCanvas->getSourceCanvas(); }
-  Image* getDstImage() override { return m_expandCelCanvas->getDestCanvas(); }
-  Tileset* getDstTileset() override { return m_expandCelCanvas->getDestTileset(); }
+  const Cel* getCel() override
+  {
+    return m_expandCelCanvas ? m_expandCelCanvas->getCel() : nullptr;
+  }
+  const Image* getSrcImage() override
+  {
+    return m_expandCelCanvas ? m_expandCelCanvas->getSourceCanvas() : nullptr;
+  }
+  Image* getDstImage() override
+  {
+    return m_expandCelCanvas ? m_expandCelCanvas->getDestCanvas() : nullptr;
+  }
+  Tileset* getDstTileset() override
+  {
+    return m_expandCelCanvas ? m_expandCelCanvas->getDestTileset() : nullptr;
+  }
   void validateSrcImage(const gfx::Region& rgn) override
   {
     m_expandCelCanvas->validateSourceCanvas(rgn);
@@ -822,6 +965,130 @@ public:
   ExpandCelCanvas* expandCelCanvas() const override { return m_expandCelCanvas.get(); }
 
 private:
+  bool replayOnSelectedCels()
+  {
+    if (!m_sprite || !m_site.range().enabled() || m_recordedSteps.empty())
+      return false;
+
+    const doc::CelList cels = get_unique_cels_to_edit_pixels_expanded(m_sprite, m_site.range());
+
+    doc::ObjectId postCommitPrimaryDataId = doc::NullId;
+    if (m_layer) {
+      if (const doc::Cel* c = m_layer->cel(m_frame))
+        postCommitPrimaryDataId = c->data()->id();
+    }
+
+    bool anyReplayed = false;
+    for (doc::Cel* cel : cels) {
+      if (!cel || !cel->layer())
+        continue;
+      if (m_origPrimaryCelDataId != doc::NullId && cel->data()->id() == m_origPrimaryCelDataId)
+        continue;
+      if (postCommitPrimaryDataId != doc::NullId && cel->data()->id() == postCommitPrimaryDataId)
+        continue;
+      if (cel->layer() == m_layer && cel->frame() == m_frame)
+        continue;
+
+      Site celSite = m_site;
+      celSite.layer(cel->layer());
+      celSite.frame(cel->frame());
+      if (!cel->layer()->isTilemap())
+        celSite.tilemapMode(TilemapMode::Pixels);
+
+      const bool celTilesMode = (celSite.tilemapMode() == TilemapMode::Tiles);
+      Image* floodfillSrc = nullptr;
+      if (m_pointShape->isFloodFill() && !celTilesMode) {
+        if (m_toolPref.floodfill.referTo() == gen::FillReferTo::ALL_LAYERS) {
+          floodfillSrc =
+            Image::create(m_sprite->pixelFormat(), m_sprite->width(), m_sprite->height());
+          floodfillSrc->clear(m_sprite->transparentColor());
+          render::Render render;
+          render.setNewBlend(Preferences::instance().experimental.newBlend());
+          render.renderSprite(floodfillSrc,
+                              m_sprite,
+                              cel->frame(),
+                              gfx::Clip(m_sprite->bounds()));
+        }
+        else {
+          floodfillSrc = render::rasterize_with_sprite_bounds(cel);
+        }
+      }
+
+      const ExpandCelCanvas::Flags flags = ExpandCelCanvas::Flags(
+        ExpandCelCanvas::NeedsSource |
+        (cel->layer()->isTilemap() && !celTilesMode ? ExpandCelCanvas::PixelsBounds :
+                                                      ExpandCelCanvas::None) |
+        (cel->layer()->isTilemap() && celSite.tilemapMode() == TilemapMode::Pixels &&
+             celSite.tilesetMode() == TilesetMode::Manual ?
+           ExpandCelCanvas::TilesetPreview :
+           ExpandCelCanvas::None));
+
+      ExpandCelCanvas expand(celSite, cel->layer(), m_docPref.tiled.mode(), m_tx, flags);
+      ReplayToolLoop replay(m_editor,
+                            celSite,
+                            celSite.grid(),
+                            m_params,
+                            expand,
+                            m_tx,
+                            m_mask,
+                            floodfillSrc,
+                            m_filled,
+                            m_previewFilled,
+                            m_sprayWidth,
+                            m_spraySpeed,
+                            m_useMask,
+                            m_hasSurfaceIsolation,
+                            m_surfaceIsolation);
+
+      replay.getInk()->prepareInk(&replay);
+      replay.getIntertwine()->prepareIntertwine(&replay);
+      replay.getPointShape()->preparePointShape(&replay);
+
+      for (const auto& step : m_recordedSteps) {
+        if (replay.getInk()->needsSpecialSourceArea()) {
+          gfx::Region srcArea;
+          replay.getInk()->createSpecialSourceArea(step.dirtyArea, srcArea);
+          replay.validateSrcImage(srcArea);
+        }
+        else {
+          replay.validateSrcImage(step.dirtyArea);
+        }
+
+        tools::Strokes strokes = step.strokes;
+        replay.getInk()->prepareForStrokes(&replay, strokes);
+
+        if (step.tracePolicy == tools::TracePolicy::Last || step.fillStrokes) {
+          replay.invalidateDstImage();
+          replay.getPointShape()->prepareForStroke(&replay);
+        }
+
+        replay.validateDstImage(step.dirtyArea);
+
+        if (step.fillStrokes)
+          replay.getIntertwine()->fillStroke(&replay, step.mainStroke);
+        else
+          replay.getIntertwine()->joinStroke(&replay, step.mainStroke);
+
+        if (step.tracePolicy == tools::TracePolicy::Overlap) {
+          replay.copyValidDstToSrcImage(step.dirtyArea);
+        }
+
+        if (!step.dirtyArea.isEmpty()) {
+          replay.validateDstTileset(step.dirtyArea);
+        }
+      }
+
+      expand.commit();
+      anyReplayed = true;
+    }
+
+    return anyReplayed;
+  }
+
+  Site m_site;
+  ToolLoopParams m_params;
+  doc::ObjectId m_origPrimaryCelDataId = doc::NullId;
+  std::vector<tools::ToolLoopStep> m_recordedSteps;
   bool m_filled;
   bool m_previewFilled;
   int m_sprayWidth;
@@ -980,36 +1247,80 @@ tools::ToolLoop* create_tool_loop(Editor* editor,
     // site.layer() to know if we are in a tilemap layer
   }
   else {
+    auto canFallbackToRange = [&]() -> bool {
+      if (params.ink->isSelection() || params.ink->isSlice() ||
+          !site.sprite() || !site.range().enabled()) {
+        return false;
+      }
+      const doc::CelList editable =
+        get_unique_cels_to_edit_pixels_expanded(site.sprite(), site.range());
+      if (editable.empty())
+        return false;
+      doc::Cel* chosen = nullptr;
+      for (doc::Cel* c : editable) {
+        if (c->frame() == editor->frame()) {
+          chosen = c;
+          break;
+        }
+      }
+      if (!chosen)
+        chosen = editable.front();
+      site.layer(chosen->layer());
+      site.frame(chosen->frame());
+      if (!chosen->layer()->isTilemap())
+        site.tilemapMode(TilemapMode::Pixels);
+      grid = site.grid();
+      return true;
+    };
+
     Layer* layer = site.layer();
     if (!layer) {
-      StatusBar::instance()->showTip(1000, Strings::statusbar_tips_no_active_layers());
-      return nullptr;
+      if (!canFallbackToRange()) {
+        StatusBar::instance()->showTip(1000, Strings::statusbar_tips_no_active_layers());
+        return nullptr;
+      }
     }
     else if (!layer->isVisibleHierarchy()) {
       auto& toolPref = Preferences::instance().tool(params.tool);
       if (toolPref.floodfill.referTo() == app::gen::FillReferTo::ACTIVE_LAYER) {
-        StatusBar::instance()->showTip(1000,
-                                       Strings::statusbar_tips_layer_x_is_hidden(layer->name()));
+        if (!canFallbackToRange()) {
+          StatusBar::instance()->showTip(1000,
+                                         Strings::statusbar_tips_layer_x_is_hidden(layer->name()));
+          return nullptr;
+        }
+      }
+      else if (!canFallbackToRange()) {
+        layer_is_locked(editor);
         return nullptr;
       }
     }
-    // If the active layer is read-only.
-    else if (layer_is_locked(editor)) {
-      return nullptr;
+    else if (!layer->isEditableHierarchy()) {
+      if (!canFallbackToRange()) {
+        layer_is_locked(editor);
+        return nullptr;
+      }
     }
-    // If the active layer is reference.
     else if (layer->isReference()) {
-      StatusBar::instance()->showTip(
-        1000,
-        Strings::statusbar_tips_unmodifiable_reference_layer(layer->name()));
-      return nullptr;
+      if (!canFallbackToRange()) {
+        StatusBar::instance()->showTip(
+          1000,
+          Strings::statusbar_tips_unmodifiable_reference_layer(layer->name()));
+        return nullptr;
+      }
     }
-    // If the active layer is smart object.
     else if (layer->isSmartObject()) {
-      StatusBar::instance()->showTip(
-        1000,
-        Strings::statusbar_tips_unmodifiable_smart_object_layer(layer->name()));
-      return nullptr;
+      if (!canFallbackToRange()) {
+        StatusBar::instance()->showTip(
+          1000,
+          Strings::statusbar_tips_unmodifiable_smart_object_layer(layer->name()));
+        return nullptr;
+      }
+    }
+    else if (!layer->isImage()) {
+      if (!canFallbackToRange()) {
+        StatusBar::instance()->showTip(1000, Strings::statusbar_tips_no_active_layers());
+        return nullptr;
+      }
     }
   }
 
@@ -1197,8 +1508,8 @@ tools::ToolLoop* create_tool_loop_preview(Editor* editor,
     return nullptr;
 
   Layer* layer = editor->layer();
-  if (!layer || !layer->isVisibleHierarchy() || !layer->isEditableHierarchy() ||
-      layer->isReference() || layer->isSmartObject()) {
+  if (!layer || !layer->isImage() || !layer->isVisibleHierarchy() ||
+      !layer->isEditableHierarchy() || layer->isReference() || layer->isSmartObject()) {
     return nullptr;
   }
 

@@ -46,6 +46,7 @@
 #include "app/ui_context.h"
 #include "app/util/clipboard.h"
 #include "app/util/layer_boundaries.h"
+#include "app/util/layer_utils.h"
 #include "app/util/readable_time.h"
 #include "base/convert_to.h"
 #include "base/memory.h"
@@ -66,6 +67,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <set>
 #include <vector>
 
 namespace app {
@@ -4521,7 +4523,8 @@ void Timeline::onNewInputPriority(InputChainElement* element, const ui::Message*
 
 bool Timeline::onCanCut(Context* ctx)
 {
-  return false; // TODO
+  return (isVisible() && m_document && m_sprite && m_range.enabled() &&
+          ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable));
 }
 
 bool Timeline::onCanCopy(Context* ctx)
@@ -4542,7 +4545,56 @@ bool Timeline::onCanClear(Context* ctx)
 
 bool Timeline::onCut(Context* ctx)
 {
-  return false; // TODO
+  if (!isVisible() || !m_document || !m_sprite || !m_range.enabled())
+    return false;
+
+  ContextWriter writer(ctx);
+  Doc* document = writer.document();
+  Sprite* sprite = writer.sprite();
+  if (!document || !sprite)
+    return false;
+
+  DocRange range = m_range;
+  expand_range_groups(sprite, range);
+
+  CelList celsToClear;
+  std::set<doc::ObjectId> visitedBgCelData;
+  bool nonEditableLayers = false;
+
+  for (Layer* layer : range.selectedLayers()) {
+    if (!layer || !layer->isImage() || layer->isReference())
+      continue;
+
+    if (!layer->isEditableHierarchy() || !layer->isVisibleHierarchy()) {
+      nonEditableLayers = true;
+      continue;
+    }
+
+    for (frame_t frame : range.selectedFrames().reversed()) {
+      if (Cel* cel = layer->cel(frame)) {
+        if (layer->isBackground()) {
+          if (!visitedBgCelData.insert(cel->data()->id()).second)
+            continue;
+        }
+        if (std::find(celsToClear.begin(), celsToClear.end(), cel) == celsToClear.end())
+          celsToClear.push_back(cel);
+      }
+    }
+  }
+
+  if (!celsToClear.empty()) {
+    Tx tx(writer, Strings::commands_Cut());
+    DocApi api = document->getApi(tx);
+    for (Cel* cel : celsToClear)
+      api.clearCel(cel);
+    tx.commit();
+  }
+
+  if (nonEditableLayers && ctx->isUIAvailable())
+    StatusBar::instance()->showTip(1000, Strings::statusbar_tips_locked_layers());
+
+  update_screen_for_document(document);
+  return true;
 }
 
 bool Timeline::onCopy(Context* ctx)

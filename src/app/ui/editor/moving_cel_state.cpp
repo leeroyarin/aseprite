@@ -13,8 +13,10 @@
 
 #include "app/app.h"
 #include "app/cmd/set_cel_bounds.h"
+#include "app/cmd/set_user_data.h"
 #include "app/commands/command.h"
 #include "app/context_access.h"
+#include "app/doc.h"
 #include "app/doc_api.h"
 #include "app/doc_range.h"
 #include "app/i18n/strings.h"
@@ -22,6 +24,7 @@
 #include "app/tx.h"
 #include "app/ui/editor/editor.h"
 #include "app/ui/editor/editor_customization_delegate.h"
+#include "app/ui/editor/editor_render.h"
 #include "app/ui/main_window.h"
 #include "app/ui/status_bar.h"
 #include "app/ui/timeline/timeline.h"
@@ -29,13 +32,17 @@
 #include "doc/cel.h"
 #include "doc/layer.h"
 #include "doc/mask.h"
+#include "doc/object.h"
 #include "doc/sprite.h"
 #include "fmt/format.h"
+#include "gfx/region.h"
+#include "ui/keys.h"
 #include "ui/message.h"
 #include "view/cels.h"
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace app {
 
@@ -45,37 +52,118 @@ MovingCelCollect::MovingCelCollect(Editor* editor, Layer* layer) : m_mainCel(nul
 {
   ASSERT(editor);
 
-  if (layer && layer->isImage())
-    m_mainCel = layer->cel(editor->frame());
+  const Sprite* sprite = editor->sprite();
+  if (!sprite)
+    return;
 
   Timeline* timeline = App::instance()->timeline();
-  view::RealRange range = timeline->realRange();
-  if (!range.enabled() || !timeline->isVisible()) {
+  view::RealRange range;
+  if (timeline && timeline->isVisible() && timeline->realRange().enabled()) {
+    range = timeline->realRange();
+  }
+  else {
     range.startRange(editor->layer(), editor->frame(), DocRange::kCels);
     range.endRange(editor->layer(), editor->frame());
   }
 
   DocRange range2 = range;
-  for (Layer* layer : range.selectedLayers()) {
-    if (layer && layer->isGroup()) {
+  range2.convertToCels(sprite);
+  const SelectedLayers baseLayers = range2.selectedLayers();
+  for (Layer* l : baseLayers) {
+    if (l && l->isGroup()) {
       LayerList childrenList;
-      static_cast<LayerGroup*>(layer)->allLayers(childrenList);
+      static_cast<LayerGroup*>(l)->allLayers(childrenList);
 
       SelectedLayers selChildren;
-      for (auto layer : childrenList)
-        selChildren.insert(layer);
+      for (auto child : childrenList)
+        selChildren.insert(child);
 
       range2.selectLayers(selChildren);
     }
   }
 
-  // Record start positions of all cels in selected range
-  for (Cel* cel : view::get_unique_cels_to_move_cel(editor->sprite(), range2)) {
-    Layer* layer = cel->layer();
-    ASSERT(layer);
+  // Record start positions of normal/tilemap/reference cels in selected range.
+  // Smart Object cels are collected separately below so linked SO subsets are
+  // never collapsed by CelData::id() deduplication.
+  for (Cel* cel : view::get_unique_cels_to_move_cel(sprite, range2)) {
+    Layer* l = cel->layer();
+    ASSERT(l);
 
-    if (layer && layer->isMovable() && !layer->isBackground())
+    if (l && !l->isSmartObject() && l->isMovable() && !l->isBackground())
       m_celList.push_back(cel);
+  }
+
+  // Collect Smart Object targets across all selected valid frames
+  const frame_t totalFrames = sprite->totalFrames();
+  std::vector<ObjectId> visitedSmartLayers;
+  for (Layer* l : range2.selectedLayers()) {
+    if (!l || !l->isSmartObject() || l->sprite() != sprite || !l->isVisibleHierarchy() ||
+        !l->isEditableHierarchy() || !l->isMovable() || l->isBackground()) {
+      continue;
+    }
+    if (std::find(visitedSmartLayers.begin(), visitedSmartLayers.end(), l->id()) !=
+        visitedSmartLayers.end()) {
+      continue;
+    }
+    visitedSmartLayers.push_back(l->id());
+
+    auto* smart = static_cast<LayerSmartObject*>(l);
+    MovingSmartTarget target;
+    target.layer = smart;
+    target.layerId = smart->id();
+
+    for (frame_t f : range2.selectedFrames()) {
+      if (f < 0 || f >= totalFrames)
+        continue;
+      if (Cel* cel = smart->cel(f)) {
+        MovingSmartTarget::FrameEntry fe;
+        fe.frame = f;
+        fe.cel = cel;
+        fe.origImage = cel->imageRef();
+        fe.startTransform = smart->transformForFrame(f);
+        fe.startBounds = cel->bounds();
+        fe.previewBounds = fe.startBounds;
+        target.frames.push_back(std::move(fe));
+      }
+    }
+
+    if (!target.frames.empty()) {
+      target.allFramesSelected = (totalFrames > 0 && int(target.frames.size()) == int(totalFrames));
+      m_smartTargets.push_back(std::move(target));
+    }
+  }
+
+  auto isLayerMovable = [](const Layer* l) {
+    return l && l->isImage() && l->isVisibleHierarchy() && l->isEditableHierarchy() &&
+           l->isMovable() && !l->isBackground();
+  };
+  if (isLayerMovable(layer))
+    m_mainCel = layer->cel(editor->frame());
+
+  if (!m_mainCel && !m_celList.empty()) {
+    for (Cel* c : m_celList) {
+      if (c->frame() == editor->frame()) {
+        m_mainCel = c;
+        break;
+      }
+    }
+    if (!m_mainCel)
+      m_mainCel = m_celList.front();
+  }
+
+  if (!m_mainCel && !m_smartTargets.empty()) {
+    for (const auto& t : m_smartTargets) {
+      for (const auto& fe : t.frames) {
+        if (fe.frame == editor->frame()) {
+          m_mainCel = fe.cel;
+          break;
+        }
+      }
+      if (m_mainCel)
+        break;
+    }
+    if (!m_mainCel)
+      m_mainCel = m_smartTargets.front().frames.front().cel;
   }
 }
 
@@ -87,6 +175,7 @@ MovingCelState::MovingCelState(Editor* editor,
   , m_delayedMouseMove(this, editor, 5)
   , m_cel(nullptr)
   , m_celList(collect.celList())
+  , m_smartTargets(collect.smartTargets())
   , m_celOffset(0.0, 0.0)
   , m_celScale(1.0, 1.0)
   , m_handle(handle)
@@ -94,7 +183,7 @@ MovingCelState::MovingCelState(Editor* editor,
 {
   ContextWriter writer(m_reader);
   Doc* document = editor->document();
-  ASSERT(!m_celList.empty());
+  ASSERT(!m_celList.empty() || !m_smartTargets.empty());
 
   m_cel = collect.mainCel();
   if (m_cel) {
@@ -139,31 +228,102 @@ MovingCelState::MovingCelState(Editor* editor,
   m_delayedMouseMove.onMouseDown(msg);
 }
 
+MovingCelState::~MovingCelState()
+{
+  cleanupPreview();
+}
+
+EditorState::LeaveAction MovingCelState::onLeaveState(Editor* editor, EditorState* newState)
+{
+  if (newState && newState->isTemporalState())
+    return KeepState;
+
+  if (!m_finished) {
+    std::map<doc::frame_t, gfx::Region> smartDirtyByFrame;
+    for (const auto& target : m_smartTargets) {
+      for (const auto& fe : target.frames) {
+        if (fe.previewBounds != fe.startBounds) {
+          auto& rgn = smartDirtyByFrame[fe.frame];
+          rgn |= gfx::Region(fe.previewBounds);
+          rgn |= gfx::Region(fe.startBounds);
+        }
+      }
+    }
+
+    m_finished = true;
+    cleanupPreview();
+    restoreCelStartPosition();
+
+    Doc* document = editor->document();
+    if (m_maskVisible && document) {
+      document->setMaskVisible(m_maskVisible);
+      document->generateMaskBoundaries();
+    }
+    if (document && editor->sprite()) {
+      for (const auto& [frame, rgn] : smartDirtyByFrame) {
+        if (!rgn.isEmpty())
+          document->notifySpritePixelsModified(editor->sprite(), rgn, frame);
+      }
+    }
+    if (editor->hasCapture())
+      editor->releaseMouse();
+    editor->invalidate();
+  }
+  return DiscardState;
+}
+
 void MovingCelState::onBeforePopState(Editor* editor)
 {
-  m_ctxConn.disconnect();
+  if (!m_finished) {
+    m_finished = true;
+    cleanupPreview();
+    restoreCelStartPosition();
+  }
   StandbyState::onBeforePopState(editor);
 }
 
 bool MovingCelState::onMouseUp(Editor* editor, MouseMessage* msg)
 {
-  m_delayedMouseMove.onMouseUp(msg);
+  if (!msg->left())
+    return true;
+  if (m_finished)
+    return true;
+
+  m_delayedMouseMove.stopTimer();
+  onCommitMouseMove(editor, editor->screenToEditorF(msg->position()));
+
+  gfx::Point intOffset = intCelOffset();
+  const bool snapToGrid = (Preferences::instance().selection.snapToGrid() &&
+                           m_editor->docPref().grid.snap());
+  if (snapToGrid)
+    snapOffsetToGrid(intOffset);
+
+  std::map<doc::frame_t, gfx::Region> smartDirtyByFrame;
+  for (const auto& target : m_smartTargets) {
+    for (const auto& fe : target.frames) {
+      if (fe.previewBounds != fe.startBounds) {
+        auto& rgn = smartDirtyByFrame[fe.frame];
+        rgn |= gfx::Region(fe.previewBounds);
+        rgn |= gfx::Region(fe.startBounds);
+      }
+    }
+  }
+
+  cleanupPreview();
+  m_finished = true;
 
   Doc* document = editor->document();
-  bool modified = restoreCelStartPosition();
+  const bool normalModified = restoreCelStartPosition();
+  const bool smartModified = (!m_smartTargets.empty() && intOffset != gfx::Point(0, 0));
+  const bool modified = (normalModified || smartModified);
 
   if (modified) {
     {
       ContextWriter writer(m_reader, 1000);
       Tx tx(writer, Strings::tx_cel_movement(), ModifyDocument);
       DocApi api = document->getApi(tx);
-      gfx::Point intOffset = intCelOffset();
-      bool snapToGrid = (Preferences::instance().selection.snapToGrid() &&
-                         m_editor->docPref().grid.snap());
-      if (snapToGrid)
-        snapOffsetToGrid(intOffset);
 
-      // And now we move the cel (or all selected range) to the new position.
+      // Move normal/tilemap/reference cels
       for (Cel* cel : m_celList) {
         // Change reference layer with subpixel precision
         if (cel->layer()->isReference()) {
@@ -181,6 +341,42 @@ bool MovingCelState::onMouseUp(Editor* editor, MouseMessage* msg)
         }
         else {
           api.setCelPosition(writer.sprite(), cel, cel->x() + intOffset.x, cel->y() + intOffset.y);
+        }
+      }
+
+      // Move Smart Object cels persistently via UserData
+      if (smartModified) {
+        for (const auto& target : m_smartTargets) {
+          auto* smartLayer = doc::get<doc::Layer>(target.layerId);
+          if (!smartLayer || !smartLayer->isSmartObject() ||
+              smartLayer->sprite() != writer.sprite() || !smartLayer->isVisibleHierarchy() ||
+              !smartLayer->isEditableHierarchy() || !smartLayer->isMovable()) {
+            continue;
+          }
+          auto* smart = static_cast<doc::LayerSmartObject*>(smartLayer);
+          auto data = smart->userData();
+
+          if (target.allFramesSelected) {
+            auto& props = data.properties("smart_object");
+            props["pos_x"] = LayerSmartObject::snap_affine(smart->position().x + intOffset.x);
+            props["pos_y"] = LayerSmartObject::snap_affine(smart->position().y + intOffset.y);
+
+            auto existingTransforms = LayerSmartObject::frameTransforms(data);
+            for (auto& [f, tr] : existingTransforms) {
+              tr.position.x = LayerSmartObject::snap_affine(tr.position.x + intOffset.x);
+              tr.position.y = LayerSmartObject::snap_affine(tr.position.y + intOffset.y);
+              smart->writeFrameTransform(data, f, tr);
+            }
+          }
+          else {
+            for (const auto& fe : target.frames) {
+              auto tr = fe.startTransform;
+              tr.position.x = LayerSmartObject::snap_affine(tr.position.x + intOffset.x);
+              tr.position.y = LayerSmartObject::snap_affine(tr.position.y + intOffset.y);
+              smart->writeFrameTransform(data, fe.frame, tr);
+            }
+          }
+          tx(new cmd::SetUserData(smart, data, document));
         }
       }
 
@@ -204,11 +400,19 @@ bool MovingCelState::onMouseUp(Editor* editor, MouseMessage* msg)
     // like to update all the editors.
     document->notifyGeneralUpdate();
   }
-  // Just a click in the current layer
-  else if (!m_moved & !m_scaled) {
-    // Deselect the whole range if we are in "Auto Select Layer"
-    if (editor->isAutoSelectLayer()) {
-      App::instance()->timeline()->clearAndInvalidateRange();
+  else {
+    if (document && editor->sprite()) {
+      for (const auto& [frame, rgn] : smartDirtyByFrame) {
+        if (!rgn.isEmpty())
+          document->notifySpritePixelsModified(editor->sprite(), rgn, frame);
+      }
+    }
+    // Just a click in the current layer
+    if (!m_moved && !m_scaled) {
+      // Deselect the whole range if we are in "Auto Select Layer"
+      if (editor->isAutoSelectLayer()) {
+        App::instance()->timeline()->clearAndInvalidateRange();
+      }
     }
   }
 
@@ -219,7 +423,9 @@ bool MovingCelState::onMouseUp(Editor* editor, MouseMessage* msg)
   }
 
   editor->backToPreviousState();
-  editor->releaseMouse();
+  if (editor->hasCapture())
+    editor->releaseMouse();
+  editor->invalidate();
   return true;
 }
 
@@ -229,6 +435,18 @@ bool MovingCelState::onMouseMove(Editor* editor, MouseMessage* msg)
 
   // Use StandbyState implementation
   return StandbyState::onMouseMove(editor, msg);
+}
+
+bool MovingCelState::onMouseWheel(Editor* editor, MouseMessage* msg)
+{
+  gfx::Point delta;
+  double dz = 0.0;
+  const WheelAction action = resolveWheelAction(editor, msg, delta, dz);
+  if (action == WheelAction::Frame || action == WheelAction::Layer ||
+      action == WheelAction::ToolSameGroup || action == WheelAction::ToolOtherGroup) {
+    return true;
+  }
+  return StandbyState::onMouseWheel(editor, msg);
 }
 
 void MovingCelState::calcPivot()
@@ -243,6 +461,9 @@ void MovingCelState::calcPivot()
 
 void MovingCelState::onCommitMouseMove(Editor* editor, const gfx::PointF& newCursorPos)
 {
+  if (m_finished)
+    return;
+
   switch (m_handle) {
     case MovePixelsHandle:
       m_celOffset = newCursorPos - m_cursorStart;
@@ -310,6 +531,40 @@ void MovingCelState::onCommitMouseMove(Editor* editor, const gfx::PointF& newCur
     }
   }
 
+  // Non-destructive live preview for Smart Object cels (keeps shared CelData
+  // unmutated so unselected linked frames in onionskin/preview never shift).
+  std::map<doc::frame_t, gfx::Region> smartDirtyByFrame;
+  for (auto& target : m_smartTargets) {
+    auto* layer = doc::get<doc::Layer>(target.layerId);
+    if (!layer || !layer->isSmartObject() || layer->sprite() != editor->sprite())
+      continue;
+    auto* smart = static_cast<LayerSmartObject*>(layer);
+
+    for (auto& fe : target.frames) {
+      const gfx::Rect oldBounds = fe.previewBounds;
+      const gfx::Point newPos = fe.startBounds.origin() + intOffset;
+      fe.previewBounds = gfx::Rect(newPos, fe.startBounds.size());
+      if (fe.origImage) {
+        editor->renderEngine().addPreviewImage(
+          smart, fe.frame, fe.origImage.get(), nullptr, newPos, smart->blendMode());
+      }
+      if (oldBounds != fe.previewBounds) {
+        auto& rgn = smartDirtyByFrame[fe.frame];
+        rgn |= gfx::Region(oldBounds);
+        rgn |= gfx::Region(fe.previewBounds);
+      }
+    }
+  }
+
+  if (Doc* doc = editor->document()) {
+    if (doc::Sprite* spr = editor->sprite()) {
+      for (const auto& [frame, rgn] : smartDirtyByFrame) {
+        if (!rgn.isEmpty())
+          doc->notifySpritePixelsModified(spr, rgn, frame);
+      }
+    }
+  }
+
   // Redraw the new cel position.
   editor->invalidate();
 
@@ -321,6 +576,10 @@ void MovingCelState::onCommitMouseMove(Editor* editor, const gfx::PointF& newCur
 
 bool MovingCelState::onKeyDown(Editor* editor, KeyMessage* msg)
 {
+  if (msg->scancode() == ui::kKeyEsc) {
+    cancelDrag();
+    return true;
+  }
   // Do not call StandbyState::onKeyDown() so we don't start a
   // straight line when we are moving the cel with Ctrl and Shift key
   // is pressed.
@@ -393,7 +652,29 @@ gfx::RectF MovingCelState::calcFullBounds() const
     else
       bounds |= gfx::RectF(cel->bounds()).floor();
   }
+  for (const auto& target : m_smartTargets) {
+    for (const auto& fe : target.frames) {
+      bounds |= gfx::RectF(fe.previewBounds);
+    }
+  }
   return bounds;
+}
+
+bool MovingCelState::smartPreviewBounds(const doc::ObjectId layerId,
+                                        const doc::frame_t frame,
+                                        gfx::Rect& outBounds) const
+{
+  for (const auto& target : m_smartTargets) {
+    if (target.layerId == layerId) {
+      for (const auto& fe : target.frames) {
+        if (fe.frame == frame) {
+          outBounds = fe.previewBounds;
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 void MovingCelState::snapOffsetToGrid(gfx::Point& offset) const
@@ -454,20 +735,61 @@ bool MovingCelState::restoreCelStartPosition() const
   return modified;
 }
 
+void MovingCelState::cleanupPreview()
+{
+  if (!m_previewCleaned) {
+    m_previewCleaned = true;
+    m_delayedMouseMove.stopTimer();
+    m_ctxConn.disconnect();
+    if (m_editor && !m_smartTargets.empty())
+      m_editor->renderEngine().removePreviewImage();
+  }
+}
+
+void MovingCelState::cancelDrag()
+{
+  if (m_finished)
+    return;
+
+  std::map<doc::frame_t, gfx::Region> smartDirtyByFrame;
+  for (const auto& target : m_smartTargets) {
+    for (const auto& fe : target.frames) {
+      if (fe.previewBounds != fe.startBounds) {
+        auto& rgn = smartDirtyByFrame[fe.frame];
+        rgn |= gfx::Region(fe.previewBounds);
+        rgn |= gfx::Region(fe.startBounds);
+      }
+    }
+  }
+
+  m_finished = true;
+  cleanupPreview();
+  restoreCelStartPosition();
+
+  if (m_editor) {
+    Doc* document = m_editor->document();
+    if (m_maskVisible && document) {
+      document->setMaskVisible(m_maskVisible);
+      document->generateMaskBoundaries();
+    }
+    if (document && m_editor->sprite()) {
+      for (const auto& [frame, rgn] : smartDirtyByFrame) {
+        if (!rgn.isEmpty())
+          document->notifySpritePixelsModified(m_editor->sprite(), rgn, frame);
+      }
+    }
+    m_editor->backToPreviousState();
+    if (m_editor->hasCapture())
+      m_editor->releaseMouse();
+    m_editor->invalidate();
+  }
+}
+
 void MovingCelState::onBeforeCommandExecution(CommandExecutionEvent& ev)
 {
   if (ev.command()->id() == CommandId::Undo() || ev.command()->id() == CommandId::Redo() ||
       ev.command()->id() == CommandId::Cancel()) {
-    restoreCelStartPosition();
-    Doc* document = m_editor->document();
-    // Restore the mask visibility.
-    if (m_maskVisible) {
-      document->setMaskVisible(m_maskVisible);
-      document->generateMaskBoundaries();
-    }
-    m_editor->backToPreviousState();
-    m_editor->releaseMouse();
-    m_editor->invalidate();
+    cancelDrag();
   }
   ev.cancel();
 }

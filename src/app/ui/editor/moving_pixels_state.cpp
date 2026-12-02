@@ -89,7 +89,10 @@ MovingPixelsState::MovingPixelsState(Editor* editor,
 
   // Setup transparent mode/mask color
   if (Preferences::instance().selection.autoOpaque()) {
-    Preferences::instance().selection.opaque(editor->layer()->isBackground());
+    Layer* targetLayer = m_pixelsMovement->site().layer() ?
+                           m_pixelsMovement->site().layer() :
+                           editor->layer();
+    Preferences::instance().selection.opaque(targetLayer && targetLayer->isBackground());
   }
   onTransparentColorChange();
 
@@ -313,7 +316,7 @@ bool MovingPixelsState::onMouseDown(Editor* editor, MouseMessage* msg)
       transfHandles->getHandleAtPoint(editor, msg->position(), getTransformation(editor));
 
     if (handle != NoHandle) {
-      if (layer_is_locked(editor))
+      if (isTargetLocked())
         return true;
 
       // Re-catch the image
@@ -329,7 +332,7 @@ bool MovingPixelsState::onMouseDown(Editor* editor, MouseMessage* msg)
   // right-click can be used to deselect/subtract selection, so we
   // should drop the selection in this later case.
   if (editor->isInsideSelection() && msg->left()) {
-    if (layer_is_locked(editor))
+    if (isTargetLocked())
       return true;
 
     // In case that the user is pressing the copy-selection keyboard shortcut.
@@ -592,7 +595,7 @@ void MovingPixelsState::onBeforeCommandExecution(CommandExecutionEvent& ev)
   if (!isActiveEditor())
     return;
 
-  if (layer_is_locked(m_editor) &&
+  if (isTargetLocked() &&
       (command->id() == CommandId::Flip() || command->id() == CommandId::Cut() ||
        command->id() == CommandId::Clear() || command->id() == CommandId::Rotate())) {
     ev.cancel();
@@ -602,7 +605,7 @@ void MovingPixelsState::onBeforeCommandExecution(CommandExecutionEvent& ev)
   // We don't need to drop the pixels if a MoveMaskCommand of Content is executed.
   if (auto moveMaskCmd = dynamic_cast<MoveMaskCommand*>(command)) {
     if (moveMaskCmd->getTarget() == MoveMaskCommand::Content) {
-      if (layer_is_locked(m_editor)) {
+      if (isTargetLocked()) {
         ev.cancel();
         return;
       }
@@ -826,7 +829,22 @@ void MovingPixelsState::setTransparentColor(bool opaque, const app::Color& color
   ASSERT(m_pixelsMovement);
 
   Layer* layer = m_editor->layer();
+  if (!layer || !layer->isImage() || !layer->canEditPixels()) {
+    if (m_pixelsMovement->site().layer() && m_pixelsMovement->site().layer()->isImage()) {
+      layer = m_pixelsMovement->site().layer();
+    }
+    else {
+      for (Cel* c : m_pixelsMovement->getEditableCels()) {
+        if (c && c->layer() && c->layer()->isImage()) {
+          layer = c->layer();
+          break;
+        }
+      }
+    }
+  }
   ASSERT(layer);
+  if (!layer)
+    return;
 
   try {
     m_pixelsMovement->setMaskColor(opaque,
@@ -835,6 +853,22 @@ void MovingPixelsState::setTransparentColor(bool opaque, const app::Color& color
   catch (const LockedDocException& ex) {
     Console::showException(ex);
   }
+}
+
+bool MovingPixelsState::isTargetLocked() const
+{
+  if (m_pixelsMovement) {
+    if (m_pixelsMovement->editMultipleCels()) {
+      if (!m_pixelsMovement->getEditableCels().empty())
+        return false;
+    }
+    else if (m_pixelsMovement->site().layer() &&
+             m_pixelsMovement->site().layer() != m_editor->layer() &&
+             m_pixelsMovement->site().layer()->canEditPixels()) {
+      return false;
+    }
+  }
+  return layer_is_locked(m_editor);
 }
 
 void MovingPixelsState::dropPixels()

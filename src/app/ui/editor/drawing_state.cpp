@@ -232,6 +232,7 @@ bool DrawingState::onMouseUp(Editor* editor, MouseMessage* msg)
   if (m_toolLoop->isSelectionToolLoop())
     m_toolLoop->clearSelectionToolMask(true);
 
+  const bool wasPaintTool = (m_toolLoop && m_toolLoop->getInk()->isPaint());
   destroyLoop(editor);
 
   // Back to standby state.
@@ -239,7 +240,10 @@ bool DrawingState::onMouseUp(Editor* editor, MouseMessage* msg)
   editor->releaseMouse();
 
   // Update the timeline. TODO make this state observable by the timeline.
-  App::instance()->timeline()->updateUsingEditor(editor);
+  if (wasPaintTool)
+    App::instance()->timeline()->invalidate();
+  else
+    App::instance()->timeline()->updateUsingEditor(editor);
 
   // Restart again? Here we handle the case to draw multiple lines
   // using Shift+click with the Pencil tool. When we release the mouse
