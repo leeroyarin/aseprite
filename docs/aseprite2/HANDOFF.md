@@ -1,4 +1,4 @@
-## 2026-12-01 — Smart Object Live Preview & Multi-Cel Move/Edit (`Aseprite-2.0`, M1–M3 + M4 Phase 1 DONE; M4 Phase 2 Fixes Verified, Final Review/Audit & Windows Pending)
+## 2026-12-01 — Smart Object Live Preview & Multi-Cel Move/Edit (`Aseprite-2.0`, M1–M3 + M4 Phase 1 DONE; M4 Phase 2 audited on Linux, Windows pending)
 
 **User Goals:**
 1. **Live preview when moving/transforming Smart Object content**: dragging Smart Object Move, Rotate, or Scale handles renders immediate live preview on canvas and `PreviewEditorWindow` *before* mouse release (`mouse_up`), with live-following handles, `Esc` cancel, and single-`Tx` undo/redo.
@@ -12,9 +12,21 @@
   - **Milestone M3 (Multi-Cel Commands & Layer Properties)**: `LayerPropertiesWindow` multi-SO transform/states/reset, `RotateCommand` & `FlipCommand` multi-frame & whole-sprite scaled-SO bounds parity, `FillCommand`/`Stroke`/`MoveMaskCommand`/`Timeline::onCut`/`ToolLoopImpl` paint commit replay — **PASSED**.
   - **Milestone M4 Phase 1 (Tiers 1–4 E2E Integration)**: Verified 47/47 E2E across `--tier 1..4` and full run + `--filter` cross-suite handling — **PASSED**.
   - **Milestone M4 Phase 2 (Tier 5 Adversarial Hardening)**: Round 1 fixes + Round 2 fixes (`LayerSmartObject::reloadSource` cel non-resurrection + `had_cels` persistence; `StandbyState::transformSelection`/`MovingPixelsState` mixed locked/hidden/Reference `activeLayer` resolution; reviewer nits; expanded Tier 5 suites) are **implemented and all Linux tests re-verified cleanly** (see Verified Matrix below).
-- **Remaining Work (Pick Up Here):**
-  1. **Final Independent Review / Adversarial Audit of M4 Phase 2 Changes**: In the prior automated teamwork session, Tier 5 Iteration 2 Worker completed all fixes and full test verification, and the final 5-agent verification wave / Victory Audit had not completed before pushing. Inspect the committed diff from `67b50ca`, run an independent edge-case/security/style review, and close out M4 Phase 2 in this file once satisfied. (Note: `.agents/teamwork/` is gitignored and only existed locally on the Linux devbox; everything needed to continue is recorded here.)
-  2. **Windows MSVC Build & Verification**: All work below was compiled and verified on Linux x64 (`GCC/Ninja/Skia`). Run `powershell -File tools\aseprite2-build.ps1`, build and execute the 5 C++ unit test targets, and run the Lua/UI/E2E suites (`tests/run_smart_multicel_e2e.py` + `tests/ui/smart_multicel_tier5_test.py`) on Windows before final release/install (`tools\install-aseprite2.ps1`).
+- **Independent M4 Phase 2 audit (2026-12-02, Codex):** Reproduced two gaps on the pulled
+  build. A file-backed Smart Object could keep a stale source pointer after cache replacement
+  or eviction, and replacing layer metadata could drop the saved marker for cleared cels.
+  The fixes use the cache's owned source and preserve the marker across metadata replacements.
+  Automatic reload holds the document write lock for the mutation and checks every pane for
+  active edits before reloading.
+- **Audit verification:** Linux build passed. Both regression checks fail against the
+  pre-fix library and pass with the changes. The five Smart Object/multi-cel C++ targets
+  passed 36 tests, Model Studio passed 19, the three Lua suites passed 31, the five Xvfb UI
+  suites passed 31, and Tiers 1–4 E2E passed 47. The legacy Easymetric four-requirements
+  suite passed all 23 assertions and exited cleanly.
+- **Remaining work — Windows MSVC verification:** Run
+  `powershell -File tools\aseprite2-build.ps1`, build and execute the five C++ targets, and
+  run the Lua/UI/E2E suites before a Windows release or install. The audit used a Linux
+  workspace, so it did not run MSVC or produce a Windows build.
 
 ### Architecture & Key Design Invariants
 - **Document / Smart Object Model (`src/doc/layer_smart_object.{h,cpp}`)**:
@@ -625,7 +637,7 @@ powershell -File tools\start-aseprite2.ps1
 - [x] **Six Surface Studio shades** — optional 2–8 shade Diffuse lighting in preview and
   baked output; smooth default. Studio preference persists across sessions.
 
-- [~] **Phase 8** Smart Object Live Preview & Multi-Cel Move/Edit — M1–M3, E2E (47/47), M4 Phase 1, and M4 Phase 2 hardening/Tier 5 implemented & verified on Linux (`35/35` C++, `31/31` Lua, `31/31` UI, `47/47` E2E); final independent M4 Phase 2 review/audit & Windows MSVC verification pending (see top section).
+- [~] **Phase 8** Smart Object Live Preview & Multi-Cel Move/Edit — M1–M4 implemented and independently audited on Linux (`36/36` C++, `31/31` Lua, `31/31` UI, `47/47` E2E). Windows MSVC verification remains pending (see top section).
 
 ## Open questions for user (defaults applied meanwhile)
 1. Port 8765 OK? (default yes)
@@ -640,6 +652,12 @@ powershell -File tools\start-aseprite2.ps1
 - `build/bin/data/extensions/aseprite2-bridge` mirrored from `data/extensions/aseprite2-bridge` so dev runs immediately find it.
 
 ## Log (newest first)
+- 2026-12-02 — Codex: Pulled `Aseprite-2.0` at `4e88f53cf` and completed the Linux
+  M4 Phase 2 audit. Fixed source-cache lifetime, persisted the cleared-cel marker across
+  metadata replacements, and kept background reloads locked and out of active edit sessions.
+  Verified the regressions before and after the fix and re-ran the Linux matrix above.
+  Windows MSVC verification remains pending.
+
 - 2026-12-01 — Antigravity / Teamwork Agents (Gemini + Claude Sonnet 4.6): Implemented and pushed **Smart Object Live Preview & Multi-Cel Move/Edit** on `Aseprite-2.0` (42 modified code/tool files + 15 added C++/Lua/Python test & editor state files; see top handoff section for full architecture, file map, invariants, and exact commands):
   - **Milestone M1 (`F1–F4`, PASSED)**: Real-time mid-drag live preview for Smart Object Move/Rotate/Scale handles via `MovingSmartObjectState` (`5ms` throttled preview, fast `parallelogram` drag + `50ms` `rotsprite` refine, live handles, `Esc`/cancel cleanup, onionskin guard).
   - **Milestone M2 (`F5–F6`, PASSED)**: Unified multi-cel canvas Move (`MovingCelState` across normal, Smart Object, tilemap, `LayerGroup`, and mixed selections), `Render::addPreviewImage` multi-layer preview vector, and multi-cel Smart Object Rotate/Scale handles (`app.range` when visible & enabled).

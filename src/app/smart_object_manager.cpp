@@ -190,47 +190,43 @@ bool SmartObjectManager::checkDocUpdates(Doc* hostDoc)
 
   if (App::instance() && App::instance()->isGui()) {
     if (UIContext* ctx = UIContext::instance()) {
-      for (DocView* dv : ctx->getAllDocViews(hostDoc)) {
-        if (Editor* ed = dv->editor()) {
-          const EditorStatePtr st = ed->getState();
-          if (dynamic_cast<MovingCelState*>(st.get()) ||
-              dynamic_cast<MovingSmartObjectState*>(st.get()) ||
-              dynamic_cast<MovingPixelsState*>(st.get()) ||
-              dynamic_cast<DrawingState*>(st.get())) {
-            return false;
-          }
-        }
+      const auto isEditing = [](Editor* editor) {
+        if (!editor)
+          return false;
+        const EditorStatePtr state = editor->getState();
+        return dynamic_cast<MovingCelState*>(state.get()) ||
+               dynamic_cast<MovingSmartObjectState*>(state.get()) ||
+               dynamic_cast<MovingPixelsState*>(state.get()) ||
+               dynamic_cast<DrawingState*>(state.get());
+      };
+      for (DocView* view : ctx->getAllDocViews(hostDoc)) {
+        const auto& panes = view->paneEditors();
+        if (isEditing(view->editor()) || std::any_of(panes.begin(), panes.end(), isEditing))
+          return false;
       }
     }
   }
 
-  auto lockResult = hostDoc->writeLock(0);
-  if (lockResult == Doc::LockResult::Fail)
-    return false;
-  hostDoc->unlock(lockResult);
-
-  auto smartLayers = getSmartLayers(hostDoc);
-  if (smartLayers.empty())
-    return false;
-
   bool docUpdated = false;
+  try {
+    const DocWriter writer(hostDoc, 0);
+    for (doc::LayerSmartObject* smartLayer : getSmartLayers(hostDoc)) {
+      const std::string& filepath = smartLayer->filepath();
+      if (filepath.empty())
+        continue;
 
-  for (doc::LayerSmartObject* smartLayer : smartLayers) {
-    const std::string& filepath = smartLayer->filepath();
-    if (filepath.empty())
-      continue;
-
-    // Self-reference protection
-    if (!hostDoc->filename().empty() &&
-        base::get_canonical_path(hostDoc->filename()) == base::get_canonical_path(filepath)) {
-      continue;
-    }
-
-    if (smartLayer->isDiskFileNewer()) {
-      if (smartLayer->reloadSource(false)) {
-        docUpdated = true;
+      // Self-reference protection.
+      if (!hostDoc->filename().empty() &&
+          base::get_canonical_path(hostDoc->filename()) == base::get_canonical_path(filepath)) {
+        continue;
       }
+
+      if (smartLayer->isDiskFileNewer() && smartLayer->reloadSource(false))
+        docUpdated = true;
     }
+  }
+  catch (const CannotWriteDocException&) {
+    return false;
   }
 
   if (docUpdated) {

@@ -577,6 +577,47 @@ TEST(LayerSmartObject, MissingSourcePureTranslationUpdatesCelPositionAndDetaches
   }
 }
 
+TEST(LayerSmartObject, UsesTheOwnedSourceAfterCacheReplacement)
+{
+  const auto path = base::join_path(base::get_temp_path(), "ase_lso_source_cache_test.tmp");
+  struct Cleanup {
+    std::string path;
+    ~Cleanup()
+    {
+      LayerSmartObject::setDetachedDoc(path, nullptr);
+      std::remove(path.c_str());
+    }
+  } cleanup{ path };
+  {
+    std::ofstream source(path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(source.is_open());
+    source << "stub";
+  }
+  const auto timestamp = LayerSmartObject::fileModificationEpoch(path);
+  ASSERT_GT(timestamp, 1u);
+
+  Document host;
+  auto* sprite = new Sprite(ImageSpec(ColorMode::RGB, 16, 16), 256);
+  host.sprites().add(sprite);
+  auto* layer = new LayerSmartObject(sprite, path);
+  sprite->root()->addLayer(layer);
+
+  auto* first = new Document;
+  auto* replacement = new Document;
+  LayerSmartObject::setDetachedDoc(path, first, timestamp);
+  ASSERT_EQ(first, layer->linkedDoc());
+
+  // Another layer replaces the source, and its on-disk version changes again
+  // before this layer refreshes. The stale entry still owns the replacement.
+  LayerSmartObject::setDetachedDoc(path, replacement, 1);
+  ASSERT_EQ(nullptr, LayerSmartObject::getDetachedDoc(path));
+  EXPECT_EQ(replacement, layer->linkedDoc());
+
+  std::remove(path.c_str());
+  LayerSmartObject::setDetachedDoc(path, nullptr);
+  EXPECT_EQ(nullptr, layer->linkedDoc());
+}
+
 TEST(LayerSmartObject, ReloadSourceDoesNotResurrectClearedCels)
 {
   const std::string srcPath = base::join_path(base::get_temp_path(), "ase_lso_reload_test.tmp");
@@ -655,7 +696,12 @@ TEST(LayerSmartObject, ReloadSourceDoesNotResurrectClearedCels)
   ASSERT_TRUE(smart->reloadSource(true));
   EXPECT_TRUE(smart->cels().empty());
 
+  // A user-data replacement without the marker must not forget a full clear.
+  UserData replacement = smart->userData();
+  replacement.properties("smart_object").erase("had_cels");
+  smart->setUserData(replacement);
   const UserData emptySavedUd = smart->userData();
+  ASSERT_TRUE(emptySavedUd.propertiesMaps().at("smart_object").count("had_cels"));
 
   // 3. Simulated save & reopen with 0 cels -> persisted had_cels prevents resurrection on reload.
   {

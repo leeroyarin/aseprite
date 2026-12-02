@@ -400,7 +400,7 @@ bool LayerSmartObject::reloadSource(bool force)
   }
 
   // 2. Atomic swap in detached cache and layer reference
-  s_detachedDocsCache[m_filepath] = { std::shared_ptr<Document>(newDoc), diskEpoch };
+  setDetachedDoc(m_filepath, newDoc, diskEpoch);
   if (path != m_filepath) {
     s_detachedDocsCache[path] = s_detachedDocsCache[m_filepath];
   }
@@ -447,25 +447,24 @@ bool LayerSmartObject::reloadSource()
 
 Document* LayerSmartObject::linkedDoc() const
 {
-  if (!m_filepath.empty()) {
-    Document* cached = getDetachedDoc(m_filepath);
-    if (cached) {
-      m_linkedDoc = cached;
-      return m_linkedDoc;
-    }
+  if (m_filepath.empty())
+    return m_linkedDoc;
+
+  // File-backed sources are owned by the cache. Another layer can reload
+  // the source and replace the entry, so never fall back to our raw pointer.
+  const auto cached = s_detachedDocsCache.find(m_filepath);
+  if (cached != s_detachedDocsCache.end() && cached->second.doc) {
+    m_linkedDoc = cached->second.doc.get();
+    return m_linkedDoc;
   }
 
-  if (!m_linkedDoc && !m_filepath.empty() && s_sourceDocLoader) {
-    Document* loaded = s_sourceDocLoader(m_filepath);
-    if (loaded) {
-      uint64_t epoch = fileModificationEpoch(m_filepath);
-      registerDetachedDocsCleanup();
-      s_detachedDocsCache[m_filepath] = { std::shared_ptr<Document>(loaded), epoch };
+  m_linkedDoc = nullptr;
+  if (s_sourceDocLoader) {
+    if (Document* loaded = s_sourceDocLoader(m_filepath)) {
+      setDetachedDoc(m_filepath, loaded);
       m_linkedDoc = loaded;
-      return m_linkedDoc;
     }
   }
-
   return m_linkedDoc;
 }
 
@@ -956,6 +955,8 @@ void LayerSmartObject::setUserData(const UserData& userData)
 
   Layer::setUserData(userData);
   readPropertiesFromUserData();
+  if (m_hadCels)
+    this->userData().properties("smart_object")["had_cels"] = true;
 
   if (!sprite())
     return;
@@ -1125,8 +1126,10 @@ void LayerSmartObject::readPropertiesFromUserData()
 
   auto pFile = props.find("filepath");
   if (pFile != props.end()) {
-    if (auto v = std::get_if<std::string>(&pFile->second))
+    if (auto v = std::get_if<std::string>(&pFile->second); v && m_filepath != *v) {
       m_filepath = *v;
+      m_linkedDoc = nullptr;
+    }
   }
 
   m_position.x = get_double("pos_x", m_position.x);
@@ -1173,7 +1176,7 @@ void LayerSmartObject::readPropertiesFromUserData()
       m_lastModifiedTime = static_cast<uint64_t>(*v);
   }
 
-  m_hadCels = get_bool("had_cels", m_hadCels);
+  m_hadCels = m_hadCels || get_bool("had_cels", false);
 }
 
 ImageRef LayerSmartObject::compositeSourceFrame(frame_t linkedFrame) const
