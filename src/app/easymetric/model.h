@@ -73,6 +73,7 @@ struct Settings {
   int exportFrames = 0; // 0 = auto from fps and duration; 1..256 = explicit sequence frame count.
   bool loop = true;
   bool turntable = false;
+  bool holdPositionX = false, holdPositionY = false, holdPositionZ = false;
   bool fitSequenceOnBake = true;
   std::vector<MotionKey> position, rotation, scale;
 };

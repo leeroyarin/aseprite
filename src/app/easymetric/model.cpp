@@ -206,7 +206,7 @@ struct Bounds {
 };
 
 struct Texture {
-  Image image;
+  std::shared_ptr<Image> image;
   int wrapS = 10497, wrapT = 10497;
 };
 
@@ -255,15 +255,66 @@ void jpegError(j_common_ptr jpeg)
   std::longjmp(error->jump, 1);
 }
 
-void validateTextureSize(unsigned w, unsigned h, std::size_t budget)
+void validateTextureSize(unsigned w, unsigned h)
 {
   require(w && h && w <= 4096 && h <= 4096,
           "easymetric_model.issue_an_embedded_texture_exceeds_4096_pixels_per_si");
-  require(std::size_t(w) * h * 4 <= budget,
-          "easymetric_model.issue_decoded_textures_exceed_128_mib");
 }
 
-Image decodeTexture(const uint8_t* bytes, std::size_t size, std::size_t budget)
+// Keep decoded base-color maps inside the model's texture budget. The original
+// GLB bytes are retained verbatim, so a later export still has full resolution.
+bool fitTextureToBudget(Image& image, std::size_t budget)
+{
+  if (image.rgba.size() <= budget)
+    return false;
+  require(budget >= 4, "easymetric_model.issue_decoded_textures_exceed_128_mib");
+  const double scale = std::sqrt(double(budget / 4) /
+                                 (double(image.width) * image.height));
+  const int width = std::max(1, int(std::floor(image.width * scale)));
+  const int height = std::max(1, int(std::floor(image.height * scale)));
+  require(std::size_t(width) * height * 4 <= budget,
+          "easymetric_model.issue_decoded_textures_exceed_128_mib");
+  std::vector<uint8_t> resized(std::size_t(width) * height * 4);
+  for (int y = 0; y < height; ++y) {
+    const float sy = std::clamp((y + 0.5f) * image.height / height - 0.5f,
+                                0.0f, float(image.height - 1));
+    const int y0 = std::clamp(int(std::floor(sy)), 0, image.height - 1);
+    const int y1 = std::min(y0 + 1, image.height - 1);
+    const float fy = sy - std::floor(sy);
+    for (int x = 0; x < width; ++x) {
+      const float sx = std::clamp((x + 0.5f) * image.width / width - 0.5f,
+                                  0.0f, float(image.width - 1));
+      const int x0 = std::clamp(int(std::floor(sx)), 0, image.width - 1);
+      const int x1 = std::min(x0 + 1, image.width - 1);
+      const float fx = sx - std::floor(sx);
+      const uint8_t* corners[4] = {
+        image.rgba.data() + (std::size_t(y0) * image.width + x0) * 4,
+        image.rgba.data() + (std::size_t(y0) * image.width + x1) * 4,
+        image.rgba.data() + (std::size_t(y1) * image.width + x0) * 4,
+        image.rgba.data() + (std::size_t(y1) * image.width + x1) * 4,
+      };
+      const float weights[4] = { (1 - fx) * (1 - fy), fx * (1 - fy),
+                                 (1 - fx) * fy, fx * fy };
+      float alpha = 0, color[3]{};
+      for (int i = 0; i < 4; ++i) {
+        const float weight = weights[i] * (corners[i][3] / 255.0f);
+        alpha += weight;
+        for (int c = 0; c < 3; ++c)
+          color[c] += weight * corners[i][c];
+      }
+      auto* dst = resized.data() + (std::size_t(y) * width + x) * 4;
+      for (int c = 0; c < 3; ++c)
+        dst[c] = alpha > 0 ? uint8_t(std::clamp(std::lround(color[c] / alpha), 0l, 255l)) : 0;
+      dst[3] = uint8_t(std::clamp(std::lround(alpha * 255), 0l, 255l));
+    }
+  }
+  image.width = width;
+  image.height = height;
+  image.rgba = std::move(resized);
+  return true;
+}
+
+Image decodeTexture(const uint8_t* bytes, std::size_t size)
 {
   Image result;
   if (size >= 8 && png_sig_cmp(bytes, 0, 8) == 0) {
@@ -273,7 +324,7 @@ Image decodeTexture(const uint8_t* bytes, std::size_t size, std::size_t budget)
     std::unique_ptr<png_image, decltype(cleanup)> guard(&png, cleanup);
     require(png_image_begin_read_from_memory(&png, bytes, size),
             "easymetric_model.issue_invalid_embedded_png");
-    validateTextureSize(png.width, png.height, budget);
+    validateTextureSize(png.width, png.height);
     png.format = PNG_FORMAT_RGBA;
     result.width = int(png.width);
     result.height = int(png.height);
@@ -300,7 +351,7 @@ Image decodeTexture(const uint8_t* bytes, std::size_t size, std::size_t budget)
   jpeg_create_decompress(jpeg.get());
   jpeg_mem_src(jpeg.get(), bytes, static_cast<unsigned long>(size));
   jpeg_read_header(jpeg.get(), TRUE);
-  validateTextureSize(jpeg->image_width, jpeg->image_height, budget);
+  validateTextureSize(jpeg->image_width, jpeg->image_height);
   jpeg->out_color_space = JCS_RGB;
   jpeg_start_decompress(jpeg.get());
   decoded->width = int(jpeg->output_width);
@@ -476,7 +527,9 @@ Material readMaterial(Model::Data& out,
                       const cgltf_material* material,
                       int& uvSet,
                       std::vector<int>& textureIds,
-                      std::size_t& textureBudget)
+                      std::vector<std::shared_ptr<Image>>& images,
+                      std::size_t& textureBudget,
+                      std::size_t& texturesRemaining)
 {
   Material result;
   if (!material)
@@ -516,14 +569,24 @@ Material readMaterial(Model::Data& out,
           "easymetric_model.issue_unsupported_embedded_glb_texture");
   int& id = textureIds[indexOf(out.gltf->textures, &texture)];
   if (id < 0) {
-    const auto& buffer = *texture.image->buffer_view;
     Texture decoded;
-    decoded.image = decodeTexture(cgltf_buffer_view_data(&buffer), buffer.size, textureBudget);
+    auto& image = images[indexOf(out.gltf->images, texture.image)];
+    if (!image) {
+      const auto& buffer = *texture.image->buffer_view;
+      require(texturesRemaining > 0,
+              "easymetric_model.issue_decoded_textures_exceed_128_mib");
+      image = std::make_shared<Image>(decodeTexture(cgltf_buffer_view_data(&buffer), buffer.size));
+      if (fitTextureToBudget(*image, textureBudget / texturesRemaining))
+        addWarning(out.warnings,
+                   "easymetric_model.issue_embedded_textures_reduced_to_fit_memory_budget");
+      textureBudget -= image->rgba.size();
+      --texturesRemaining;
+    }
+    decoded.image = image;
     if (texture.sampler) {
       decoded.wrapS = texture.sampler->wrap_s;
       decoded.wrapT = texture.sampler->wrap_t;
     }
-    textureBudget -= decoded.image.rgba.size();
     id = int(out.textures.size());
     out.textures.push_back(std::move(decoded));
   }
@@ -534,7 +597,9 @@ Material readMaterial(Model::Data& out,
 Primitive readPrimitive(Model::Data& out,
                         const cgltf_primitive& source,
                         std::vector<int>& textureIds,
-                        std::size_t& textureBudget)
+                        std::vector<std::shared_ptr<Image>>& images,
+                        std::size_t& textureBudget,
+                        std::size_t& texturesRemaining)
 {
   require(source.type == cgltf_primitive_type_triangles && !source.has_draco_mesh_compression,
           "easymetric_model.issue_glb_contains_unsupported_or_compressed_geometr");
@@ -545,7 +610,8 @@ Primitive readPrimitive(Model::Data& out,
   const auto count = pos->count;
   Primitive result;
   int uvSet = 0;
-  result.material = readMaterial(out, source.material, uvSet, textureIds, textureBudget);
+  result.material = readMaterial(out, source.material, uvSet, textureIds, images,
+                                 textureBudget, texturesRemaining);
   result.vertices.resize(count);
   const auto readAttribute = [&](cgltf_attribute_type type, std::size_t components, int index) {
     const auto* a = attribute(source, type, index);
@@ -728,11 +794,69 @@ std::vector<Mat> worldMatrices(const Model::Data& data, int clip, float time)
   return world;
 }
 
+// For a skinned character, anchor the highest animated translation on the
+// skeleton root's ancestor chain (usually Hips). Other bone translations must
+// keep animating. Unskinned models use their highest animated node.
+int motionAnchor(const Model::Data& data, int clip)
+{
+  if (clip < 0)
+    return -1;
+  const auto& gltf = *data.gltf;
+  const auto& channels = data.channels[clip];
+  std::vector<const cgltf_node*> candidates;
+  if (gltf.skins_count) {
+    const auto& skin = gltf.skins[0];
+    for (std::size_t i = 0; i < skin.joints_count; ++i) {
+      const auto* joint = skin.joints[i];
+      if (std::find(skin.joints, skin.joints + skin.joints_count, joint->parent) !=
+          skin.joints + skin.joints_count)
+        continue;
+      for (auto* node = joint; node; node = node->parent)
+        candidates.push_back(node);
+      break;
+    }
+    std::reverse(candidates.begin(), candidates.end());
+  }
+  int anchor = -1, bestDepth = std::numeric_limits<int>::max();
+  for (const auto& channel : channels) {
+    if (channel.path != cgltf_animation_path_type_translation)
+      continue;
+    const auto* node = &gltf.nodes[channel.node];
+    if (gltf.skins_count &&
+        std::find(candidates.begin(), candidates.end(), node) == candidates.end())
+      continue;
+    int depth = 0;
+    for (auto* parent = node->parent; parent; parent = parent->parent)
+      ++depth;
+    if (depth < bestDepth) {
+      anchor = channel.node;
+      bestDepth = depth;
+    }
+  }
+  return anchor;
+}
+
 template<class F>
-void posedPrimitives(const Model::Data& data, int clip, float time, const Canceled& canceled, F f)
+void posedPrimitives(const Model::Data& data,
+                     int clip,
+                     float time,
+                     const Canceled& canceled,
+                     F f,
+                     const Settings* settings = nullptr)
 {
   const auto world = worldMatrices(data, clip, time);
   const auto& gltf = *data.gltf;
+  Vec3 heldDelta;
+  if (settings && clip >= 0 &&
+      (settings->holdPositionX || settings->holdPositionY || settings->holdPositionZ)) {
+    const int anchor = motionAnchor(data, clip);
+    if (anchor >= 0) {
+      const auto reference = worldMatrices(data, clip, settings->start / 1000.0f);
+      heldDelta = { settings->holdPositionX ? world[anchor][12] - reference[anchor][12] : 0,
+                    settings->holdPositionY ? world[anchor][13] - reference[anchor][13] : 0,
+                    settings->holdPositionZ ? world[anchor][14] - reference[anchor][14] : 0 };
+    }
+  }
   for (const auto& instance : data.instances) {
     checkpoint(canceled);
     const auto& primitive = data.primitives[instance.primitive];
@@ -772,6 +896,7 @@ void posedPrimitives(const Model::Data& data, int clip, float time, const Cancel
         v.p = transform(matrix, v.p);
         v.n = unit(transform(normal, v.n));
       }
+      v.p = v.p - heldDelta;
       vertices.push_back(v);
     }
     f(primitive, vertices, flipped && joints.empty());
@@ -839,6 +964,18 @@ Model::Model(std::vector<uint8_t> bytes, const Canceled& canceled)
   std::vector<bool> seen(gltf.nodes_count);
   std::vector<std::vector<std::size_t>> meshPrimitives(gltf.meshes_count);
   std::vector<int> textureIds(gltf.textures_count, -1);
+  std::vector<std::shared_ptr<Image>> images(gltf.images_count);
+  std::vector<bool> usedImages(gltf.images_count);
+  for (std::size_t i = 0; i < gltf.meshes_count; ++i)
+    for (std::size_t j = 0; j < gltf.meshes[i].primitives_count; ++j) {
+      const auto* material = gltf.meshes[i].primitives[j].material;
+      if (material && material->has_pbr_metallic_roughness) {
+        const auto* texture = material->pbr_metallic_roughness.base_color_texture.texture;
+        if (texture && texture->image)
+          usedImages[indexOf(gltf.images, texture->image)] = true;
+      }
+    }
+  std::size_t texturesRemaining = std::count(usedImages.begin(), usedImages.end(), true);
   std::size_t budget = kMaxTextureBytes, triangles = 0, vertices = 0;
   for (std::size_t i = 0; i < sceneNodes.size(); ++i) {
     checkpoint(canceled);
@@ -861,7 +998,8 @@ Model::Model(std::vector<uint8_t> bytes, const Canceled& canceled)
                 "easymetric_model.issue_glb_vertex_limit_exceeded");
         vertices += positions->count;
         ids.push_back(out.primitives.size());
-        out.primitives.push_back(readPrimitive(out, primitive, textureIds, budget));
+        out.primitives.push_back(
+          readPrimitive(out, primitive, textureIds, images, budget, texturesRemaining));
       }
     }
     for (auto primitive : ids) {
@@ -1042,7 +1180,8 @@ void scenePose(const Model::Data& data,
         v.n = rotate(motion, rotate(orientation, v.n));
       }
       f(primitive, vertices, flipped);
-    });
+    },
+    &s);
 }
 
 int nearestCoord(float x, int size, int wrap)
@@ -1076,9 +1215,9 @@ std::array<float, 4> baseColor(const Model::Data& data, const Material& m, Vec3 
     const float a = std::cos(m.rotation), b = std::sin(m.rotation);
     const float u = m.offset.x + a * uv.x * m.scale.x - b * uv.y * m.scale.y;
     const float v = m.offset.y + b * uv.x * m.scale.x + a * uv.y * m.scale.y;
-    const int x = nearestCoord(u, t.image.width, t.wrapS);
-    const int y = nearestCoord(v, t.image.height, t.wrapT);
-    const auto* p = &t.image.rgba[(std::size_t(y) * t.image.width + x) * 4];
+    const int x = nearestCoord(u, t.image->width, t.wrapS);
+    const int y = nearestCoord(v, t.image->height, t.wrapT);
+    const auto* p = &t.image->rgba[(std::size_t(y) * t.image->width + x) * 4];
     for (int i = 0; i < 3; ++i)
       color[i] *= srgbToLinear(p[i] / 255.0f);
     color[3] *= p[3] / 255.0f;

@@ -89,6 +89,8 @@ AI agent ──MCP stdio──> tools/aseprite2-mcp (Node/TS)
 - Bake one pose or a timed sequence to a new RGB sprite or append to a matching RGB sprite. Use the existing frame duration, layer, cel, tag, and undo APIs.
 - Keep the native GLB loader and rasterizer independent of the Lua bridge and the Six Surfaces projection.
 - Bring the adjustable 2–8 shade lighting option to Six Surface Studio's Diffuse preview and render. Keep smooth lighting as the default; leave Normal and Depth maps unaffected. Store the control with the studio preferences.
+- Decode each embedded GLB image only once even when several materials or samplers reference it. Keep a 128 MiB decoded texture budget and reduce oversized preview copies rather than rejecting otherwise valid models; preserve the original embedded GLB bytes.
+- Offer independent Hold X/Y/Z Position controls for imported clips. Anchor the rendered character to its position at the trimmed clip start on selected axes while preserving local bone animation. Save these choices with the project and config.
 
 ### Verification
 - `cmake --build build` after each C++ phase.

@@ -847,6 +847,31 @@ private:
         commit();
       });
     });
+    auto& hold = row(panel);
+    m_holdPositionX = check(hold, MODEL_TEXT(hold_position_x));
+    m_holdPositionY = check(hold, MODEL_TEXT(hold_position_y));
+    m_holdPositionZ = check(hold, MODEL_TEXT(hold_position_z));
+    m_holdPositionX->Click.connect([this] {
+      action([this] {
+        Settings next = m_settings;
+        next.holdPositionX = m_holdPositionX->isSelected();
+        apply(std::move(next));
+      });
+    });
+    m_holdPositionY->Click.connect([this] {
+      action([this] {
+        Settings next = m_settings;
+        next.holdPositionY = m_holdPositionY->isSelected();
+        apply(std::move(next));
+      });
+    });
+    m_holdPositionZ->Click.connect([this] {
+      action([this] {
+        Settings next = m_settings;
+        next.holdPositionZ = m_holdPositionZ->isSelected();
+        apply(std::move(next));
+      });
+    });
     const auto applyTiming = [this] {
       Settings next = m_settings;
       next.start = m_start.integer();
@@ -1321,6 +1346,9 @@ private:
     m_speed.set(m_settings.speed);
     m_fps.set(float(m_settings.fps));
     m_loop->setSelected(m_settings.loop);
+    m_holdPositionX->setSelected(m_settings.holdPositionX);
+    m_holdPositionY->setSelected(m_settings.holdPositionY);
+    m_holdPositionZ->setSelected(m_settings.holdPositionZ);
     refreshTime();
     refreshKeys();
     m_width.set(float(m_settings.width));
@@ -1675,7 +1703,8 @@ private:
   ui::Slider *m_yaw = nullptr, *m_pitch = nullptr, *m_scrub = nullptr;
   ui::CheckBox *m_basePivot = nullptr, *m_groundShadow = nullptr, *m_shadesEnabled = nullptr,
                *m_lightEnabled = nullptr, *m_loop = nullptr, *m_fitSequenceOnBake = nullptr,
-               *m_outlineEnabled = nullptr;
+               *m_outlineEnabled = nullptr, *m_holdPositionX = nullptr,
+               *m_holdPositionY = nullptr, *m_holdPositionZ = nullptr;
   ui::ComboBox *m_lights = nullptr, *m_clips = nullptr, *m_tracks = nullptr, *m_keys = nullptr,
                *m_preset = nullptr, *m_outlineMode = nullptr, *m_destination = nullptr;
   ColorButton* m_outlineColor = nullptr;

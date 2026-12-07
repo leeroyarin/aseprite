@@ -73,14 +73,16 @@ std::vector<uint8_t> glb(std::string json, std::vector<uint8_t> binary)
   return result;
 }
 
-std::vector<uint8_t> riggedTriangle(bool external = false, std::size_t size = 40960)
+std::vector<uint8_t> riggedTriangle(bool external = false,
+                                    std::size_t size = 40960,
+                                    Vec3 travel = { 0.6f, 0, 0 })
 {
   std::vector<uint8_t> data;
   floats(data, { -1, -1, 0, 1, -1, 0, -0.6f, 1, 0 });
   data.resize(48);
   floats(data, { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 });
   floats(data, { 0, 1 });
-  floats(data, { 0, 0, 0, 0.6f, 0, 0 });
+  floats(data, { 0, 0, 0, travel.x, travel.y, travel.z });
   data.resize(size);
   const std::string uri = external ? R"("uri":"missing.bin",)" : "";
   return glb(
@@ -188,6 +190,37 @@ TEST(EasymetricModel, PixelsRespondToDensityLightingAndSkinning)
     { 1000, { 0.4f, 0, 0 } }
   };
   EXPECT_GT(firstOpaqueX(model.render(settings, 500)), firstOpaqueX(pose));
+}
+
+TEST(EasymetricModel, HoldPositionLocksSelectedAxesWithoutChangingTheClip)
+{
+  const Vec3 travel{ 0.6f, 0.45f, 0.55f };
+  const Model model(riggedTriangle(false, 40960, travel));
+  Settings settings;
+  settings.clip = 0;
+  settings.yaw = 35;
+  settings.pitch = 20;
+  model.fit(settings, false);
+  const auto moving = model.render(settings, 500);
+  settings.holdPositionX = settings.holdPositionY = settings.holdPositionZ = true;
+  const auto held = model.render(settings, 500);
+  EXPECT_EQ(held.rgba, model.render(settings, 0).rgba);
+  EXPECT_NE(held.rgba, moving.rgba);
+
+  for (int axis = 0; axis < 3; ++axis) {
+    Settings oneAxis = settings;
+    oneAxis.holdPositionX = axis == 0;
+    oneAxis.holdPositionY = axis == 1;
+    oneAxis.holdPositionZ = axis == 2;
+    Vec3 referenceTravel = travel;
+    (&referenceTravel.x)[axis] = 0;
+    const Model reference(riggedTriangle(false, 40960, referenceTravel));
+    EXPECT_EQ(model.render(oneAxis, 500).rgba, reference.render(oneAxis, 500).rgba);
+  }
+
+  settings.start = 250;
+  settings.end = 1000;
+  EXPECT_EQ(model.render(settings, 0).rgba, model.render(settings, 500).rgba);
 }
 
 TEST(EasymetricModel, SamplesExcludeTheEndAndRetainDuration)
@@ -1318,6 +1351,8 @@ TEST(EasymetricModel, ShadingAndOutlinePersistAcrossSaveReopenAndConfig)
   settings.outlineWidth = 3;
   settings.outlineColor = { 12, 34, 56, 255 };
   settings.outlineSeparateLayer = true;
+  settings.holdPositionX = true;
+  settings.holdPositionZ = true;
   model.fit(settings, false);
 
   app::Context context;
@@ -1350,6 +1385,9 @@ TEST(EasymetricModel, ShadingAndOutlinePersistAcrossSaveReopenAndConfig)
   EXPECT_EQ(restoredSettings.outlineWidth, 3);
   EXPECT_EQ(restoredSettings.outlineColor, (std::array<uint8_t, 4>{ 12, 34, 56, 255 }));
   EXPECT_TRUE(restoredSettings.outlineSeparateLayer);
+  EXPECT_TRUE(restoredSettings.holdPositionX);
+  EXPECT_FALSE(restoredSettings.holdPositionY);
+  EXPECT_TRUE(restoredSettings.holdPositionZ);
 
   const auto expected = model.renderLayers(settings, 0);
   const auto actual = model.renderLayers(restoredSettings, 0);
@@ -1370,6 +1408,9 @@ TEST(EasymetricModel, ShadingAndOutlinePersistAcrossSaveReopenAndConfig)
   EXPECT_EQ(legacy.outlineWidth, 1);
   EXPECT_EQ(legacy.outlineColor, (std::array<uint8_t, 4>{ 0, 0, 0, 255 }));
   EXPECT_FALSE(legacy.outlineSeparateLayer);
+  EXPECT_FALSE(legacy.holdPositionX);
+  EXPECT_FALSE(legacy.holdPositionY);
+  EXPECT_FALSE(legacy.holdPositionZ);
 
   // Config round-trip & validation boundaries.
   const std::string cfg = encodeConfig(settings);
@@ -1380,6 +1421,9 @@ TEST(EasymetricModel, ShadingAndOutlinePersistAcrossSaveReopenAndConfig)
   EXPECT_EQ(applied.outlineWidth, 3);
   EXPECT_EQ(applied.outlineColor, (std::array<uint8_t, 4>{ 12, 34, 56, 255 }));
   EXPECT_TRUE(applied.outlineSeparateLayer);
+  EXPECT_TRUE(applied.holdPositionX);
+  EXPECT_FALSE(applied.holdPositionY);
+  EXPECT_TRUE(applied.holdPositionZ);
 
   Settings bad = settings;
   bad.shades = 1;
@@ -1391,4 +1435,75 @@ TEST(EasymetricModel, ShadingAndOutlinePersistAcrossSaveReopenAndConfig)
   EXPECT_THROW(model.validate(bad), ModelIssue);
   bad.outlineWidth = 9;
   EXPECT_THROW(model.validate(bad), ModelIssue);
+}
+
+TEST(EasymetricModel, LargeEmbeddedTexturesFitDecodedMemoryBudget)
+{
+  // Three 4096² images need 192 MiB decoded. The GLB itself remains tiny.
+  std::vector<uint8_t> pngBytes;
+  png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+  ASSERT_TRUE(png != nullptr);
+  png_infop info = png_create_info_struct(png);
+  ASSERT_TRUE(info != nullptr);
+  png_set_write_fn(
+    png,
+    &pngBytes,
+    [](png_structp p, png_bytep data, png_size_t len) {
+      auto* out = static_cast<std::vector<uint8_t>*>(png_get_io_ptr(p));
+      out->insert(out->end(), data, data + len);
+    },
+    nullptr);
+  png_set_IHDR(png, info, 4096, 4096, 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE,
+               PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+  png_write_info(png, info);
+  std::vector<uint8_t> row(4096 * 4);
+  for (int x = 0; x < 4096; ++x) {
+    row[x * 4] = 200;
+    row[x * 4 + 1] = 40;
+    row[x * 4 + 2] = 20;
+    row[x * 4 + 3] = 255;
+  }
+  for (int y = 0; y < 4096; ++y)
+    png_write_row(png, row.data());
+  png_write_end(png, nullptr);
+  png_destroy_write_struct(&png, &info);
+
+  std::vector<uint8_t> data;
+  floats(data, { -1, -1, 0, 1, -1, 0, 0, 1, 0 });
+  floats(data, { 0, 0, 1, 0, 0, 1 });
+  const std::size_t pngOffset = data.size();
+  data.insert(data.end(), pngBytes.begin(), pngBytes.end());
+  const std::size_t bufferBytes = data.size();
+  const auto bytes = glb(
+    R"({"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "images":[{"bufferView":2,"mimeType":"image/png"},
+                  {"bufferView":2,"mimeType":"image/png"},
+                  {"bufferView":2,"mimeType":"image/png"}],
+        "textures":[{"source":0},{"source":1},{"source":2}],
+        "materials":[
+          {"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},
+          {"pbrMetallicRoughness":{"baseColorTexture":{"index":1}}},
+          {"pbrMetallicRoughness":{"baseColorTexture":{"index":2}}}
+        ],"meshes":[{"primitives":[
+          {"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0},
+          {"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":1},
+          {"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":2}
+        ]}],"buffers":[{"byteLength":)" + std::to_string(bufferBytes) + R"(}],
+        "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},
+                       {"buffer":0,"byteOffset":36,"byteLength":24},
+                       {"buffer":0,"byteOffset":)" + std::to_string(pngOffset) +
+      R"(,"byteLength":)" + std::to_string(pngBytes.size()) + R"(}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                      "min":[-1,-1,0],"max":[1,1,0]},
+                     {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}]})",
+    std::move(data));
+  const Model model(bytes);
+  EXPECT_EQ(model.bytes(), bytes);
+  EXPECT_NE(std::find(model.warnings().begin(), model.warnings().end(),
+                      "easymetric_model.issue_embedded_textures_reduced_to_fit_memory_budget"),
+            model.warnings().end());
+  Settings settings;
+  model.fit(settings, false);
+  const auto rendered = model.render(settings, 0);
+  EXPECT_EQ(rendered.rgba.size(), std::size_t(settings.width * settings.height * 4));
 }

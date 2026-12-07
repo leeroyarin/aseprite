@@ -322,6 +322,16 @@ void applyOutputFields(Settings& s, const Json::object& obj)
     s.outlineSeparateLayer = boolean(obj.at("outlineSeparateLayer"));
 }
 
+void applyMotionFields(Settings& s, const Json::object& obj)
+{
+  if (obj.count("holdPositionX"))
+    s.holdPositionX = boolean(obj.at("holdPositionX"));
+  if (obj.count("holdPositionY"))
+    s.holdPositionY = boolean(obj.at("holdPositionY"));
+  if (obj.count("holdPositionZ"))
+    s.holdPositionZ = boolean(obj.at("holdPositionZ"));
+}
+
 } // namespace
 
 bool hasEmbeddedModel(const doc::Sprite& sprite)
@@ -457,6 +467,12 @@ Settings decodeSettings(const std::string& source)
   s.speed = number(json["speed"]);
   s.loop = boolean(json["loop"]);
   s.turntable = boolean(json["turntable"]);
+  if (obj.count("holdPositionX"))
+    s.holdPositionX = boolean(json["holdPositionX"]);
+  if (obj.count("holdPositionY"))
+    s.holdPositionY = boolean(json["holdPositionY"]);
+  if (obj.count("holdPositionZ"))
+    s.holdPositionZ = boolean(json["holdPositionZ"]);
   if (obj.count("fitSequenceOnBake"))
     s.fitSequenceOnBake = boolean(json["fitSequenceOnBake"]);
   s.position = decodeKeys(json["position"]);
@@ -498,6 +514,9 @@ std::string encodeSettings(const Settings& s)
                             { "speed",                s.speed                           },
                             { "loop",                 s.loop                            },
                             { "turntable",            s.turntable                       },
+                            { "holdPositionX",        s.holdPositionX                   },
+                            { "holdPositionY",        s.holdPositionY                   },
+                            { "holdPositionZ",        s.holdPositionZ                   },
                             { "fitSequenceOnBake",    s.fitSequenceOnBake               },
                             { "position",             encodeKeys(s.position)            },
                             { "rotation",             encodeKeys(s.rotation)            },
@@ -530,6 +549,10 @@ std::string encodeConfig(const Settings& s)
                     { "shadesEnabled", s.shadesEnabled },
                     { "shades", s.shades },
                     { "lights", encodeLights(s.lights) } } },
+    { "motion",
+      Json::object{ { "holdPositionX", s.holdPositionX },
+                    { "holdPositionY", s.holdPositionY },
+                    { "holdPositionZ", s.holdPositionZ } } },
     { "output",
       Json::object{ { "width", s.width },
                     { "height", s.height },
@@ -581,6 +604,12 @@ Settings applyConfig(const Settings& current, const std::string& source)
     applyLightingFields(next, obj.at("lighting").object_items());
     appliedAny = true;
   }
+  if (obj.count("motion")) {
+    if (!obj.at("motion").is_object())
+      invalid();
+    applyMotionFields(next, obj.at("motion").object_items());
+    appliedAny = true;
+  }
   if (obj.count("output")) {
     if (!obj.at("output").is_object())
       invalid();
@@ -603,6 +632,9 @@ Settings applyConfig(const Settings& current, const std::string& source)
                            "shadesEnabled",
                            "shades",
                            "lights",
+                           "holdPositionX",
+                           "holdPositionY",
+                           "holdPositionZ",
                            "width",
                            "height",
                            "fps",
@@ -622,6 +654,7 @@ Settings applyConfig(const Settings& current, const std::string& source)
     applyModelFields(next, obj);
     applyCameraFields(next, obj);
     applyLightingFields(next, obj);
+    applyMotionFields(next, obj);
     applyOutputFields(next, obj);
   }
   return next;

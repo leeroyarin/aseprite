@@ -637,6 +637,8 @@ powershell -File tools\start-aseprite2.ps1
 - [x] **Six Surface Studio shades** — optional 2–8 shade Diffuse lighting in preview and
   baked output; smooth default. Studio preference persists across sessions.
 
+- [x] **Model Studio GLB import and in-place clips** — share repeated decoded images,
+  bound decoded texture memory, and provide independent Hold X/Y/Z Position controls.
 - [~] **Phase 8** Smart Object Live Preview & Multi-Cel Move/Edit — M1–M4 implemented and independently audited on Linux (`36/36` C++, `31/31` Lua, `31/31` UI, `47/47` E2E). Windows MSVC verification remains pending (see top section).
 
 ## Open questions for user (defaults applied meanwhile)
@@ -652,6 +654,26 @@ powershell -File tools\start-aseprite2.ps1
 - `build/bin/data/extensions/aseprite2-bridge` mirrored from `data/extensions/aseprite2-bridge` so dev runs immediately find it.
 
 ## Log (newest first)
+- 2026-12-07 — Codex (GPT-6): Fixed the GLB import failure on Arin's
+  `base_basic_pbr.glb`. Eleven base-color texture references shared one 2048² PNG,
+  but the importer decoded it eleven times and exceeded the 128 MiB budget.
+  Textures now share decoded image data by source image; if distinct images exceed
+  the budget, preview copies are reduced in resolution and Import Report warns.
+  Original embedded GLB bytes stay unchanged. Added separate Hold X/Y/Z Position
+  controls for imported animation clips, anchored to the trimmed clip start and
+  applied to preview and bake. Settings persist in the sprite and config.
+  Windows MSVC build passed. The exact GLB imported and rendered without texture
+  reduction in a temporary UI test; eight UI checks passed, including separate
+  controls, persistence, and an 18-frame locked clip bake with nonempty moving
+  pixels. Standalone native core checks passed 16 assertions,
+  including independent axes, trimmed start, and three distinct 4096² textures
+  reduced to fit the budget. Existing 9 Lua suites passed 198 assertions,
+  3 goldens passed, and panel UI passed 22/22. Updated only the installed EXE
+  and English strings after backing up their previous copies; the installed
+  binary passed the same exact-GLB UI check. The user source GLB was not changed.
+  The shared checkout has unrelated uncommitted work; do not stage it with this
+  change.
+
 - 2026-12-02 — Codex: Pulled `Aseprite-2.0` at `4e88f53cf` and completed the Linux
   M4 Phase 2 audit. Fixed source-cache lifetime, persisted the cleared-cel marker across
   metadata replacements, and kept background reloads locked and out of active edit sessions.
