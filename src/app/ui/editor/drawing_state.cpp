@@ -141,6 +141,31 @@ void DrawingState::notifyToolLoopModifiersChange(Editor* editor)
     m_toolLoopManager->notifyToolLoopModifiersChange();
 }
 
+EditorState::LeaveAction DrawingState::onLeaveState(Editor* editor, EditorState* newState)
+{
+  // Another state is being pushed over a live stroke, e.g. a script
+  // called app.editor:askPoint() from a timer between a mouse down and
+  // its mouse up. The new state receives the mouse up, so this stroke
+  // can never finish. Left buried, a later Undo/Redo/Cancel would make
+  // this state cancel its loop and pop the state above it instead of
+  // itself, leaving this dead state as the current one (crash in
+  // onSetCursor). Cancel the stroke and discard this state instead.
+  // Without a loop (a script pushed a state while the stroke was being
+  // committed) there is nothing to cancel, but the state is still done.
+  if (newState) {
+    if (m_toolLoopManager) {
+      m_toolLoopManager->cancel();
+      if (m_toolLoop && m_toolLoop->isSelectionToolLoop())
+        m_toolLoop->clearSelectionToolMask(true);
+      destroyLoop(editor);
+    }
+    m_beforeCmdConn.disconnect();
+    editor->releaseMouse();
+    return DiscardState;
+  }
+  return StandbyState::onLeaveState(editor, newState);
+}
+
 void DrawingState::onBeforePopState(Editor* editor)
 {
   m_beforeCmdConn.disconnect();
@@ -207,6 +232,14 @@ bool DrawingState::onMouseDown(Editor* editor, MouseMessage* msg)
 bool DrawingState::onMouseUp(Editor* editor, MouseMessage* msg)
 {
   ASSERT(m_toolLoopManager != NULL);
+  if (!m_toolLoopManager) {
+    leaveState(editor);
+    return true;
+  }
+
+  // Committing the stroke can run scripts that replace this state;
+  // keep it alive until this function returns.
+  EditorStatePtr keepAlive = editor->getState();
 
   m_lastPointer = pointer_from_msg(editor, msg, m_velocity.velocity());
   m_delayedMouseMove.onMouseUp(msg);
@@ -236,8 +269,7 @@ bool DrawingState::onMouseUp(Editor* editor, MouseMessage* msg)
   destroyLoop(editor);
 
   // Back to standby state.
-  editor->backToPreviousState();
-  editor->releaseMouse();
+  leaveState(editor);
 
   // Update the timeline. TODO make this state observable by the timeline.
   if (wasPaintTool)
@@ -293,6 +325,10 @@ void DrawingState::onCommitMouseMove(Editor* editor, const gfx::PointF& spritePo
 
 bool DrawingState::onSetCursor(Editor* editor, const gfx::Point& mouseScreenPos)
 {
+  // No loop: this state is finished and about to be left.
+  if (!m_toolLoop)
+    return StandbyState::onSetCursor(editor, mouseScreenPos);
+
   if (m_toolLoop->getInk()->isEyedropper()) {
     auto theme = skin::SkinTheme::get(editor);
     editor->showMouseCursor(kCustomCursor, theme->cursors.eyedropper());
@@ -418,15 +454,17 @@ void DrawingState::onBeforeCommandExecution(CommandExecutionEvent& ev)
 void DrawingState::destroyLoopIfCanceled(Editor* editor)
 {
   // Cancel drawing loop
-  if (m_toolLoopManager->isCanceled()) {
-    if (m_toolLoop->isSelectionToolLoop())
+  if (m_toolLoopManager && m_toolLoopManager->isCanceled()) {
+    // Keep this state alive until we return (see onMouseUp()).
+    EditorStatePtr keepAlive = editor->getState();
+
+    if (m_toolLoop && m_toolLoop->isSelectionToolLoop())
       m_toolLoop->clearSelectionToolMask(true);
 
     destroyLoop(editor);
 
     // Change to standby state
-    editor->backToPreviousState();
-    editor->releaseMouse();
+    leaveState(editor);
   }
 }
 
@@ -435,13 +473,30 @@ void DrawingState::destroyLoop(Editor* editor)
   if (editor)
     editor->renderEngine().removePreviewImage();
 
-  if (m_toolLoopManager)
-    m_toolLoopManager->end();
+  // Take the loop out of this state before committing: the commit can
+  // run scripts (sprite "change" events) that push another editor
+  // state, re-entering onLeaveState(). By then this state must look as
+  // if it has no loop.
+  std::unique_ptr<tools::ToolLoopManager> toolLoopManager = std::move(m_toolLoopManager);
+  std::unique_ptr<tools::ToolLoop> toolLoop = std::move(m_toolLoop);
 
-  m_toolLoopManager.reset(nullptr);
-  m_toolLoop.reset(nullptr);
+  if (toolLoopManager)
+    toolLoopManager->end();
+
+  toolLoopManager.reset(nullptr);
+  toolLoop.reset(nullptr);
 
   app_rebuild_documents_tabs();
+}
+
+void DrawingState::leaveState(Editor* editor)
+{
+  // Pop this state only if it is still the current one. Something
+  // (e.g. a script reacting to the commit) may already have replaced
+  // it, and popping then would remove that other state instead.
+  if (editor->getState().get() == this)
+    editor->backToPreviousState();
+  editor->releaseMouse();
 }
 
 ExpandCelCanvas* DrawingState::expandCelCanvas() const

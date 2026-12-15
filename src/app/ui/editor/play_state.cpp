@@ -21,6 +21,7 @@
 #include "app/ui/editor/scrolling_state.h"
 #include "app/ui/skin/skin_theme.h"
 #include "app/ui_context.h"
+#include "doc/layer_smart_object.h"
 #include "doc/tag.h"
 #include "ui/manager.h"
 #include "ui/message.h"
@@ -259,7 +260,9 @@ void PlayState::onBeforeCommandExecution(CommandExecutionEvent& ev)
 
 double PlayState::getNextFrameTime()
 {
-  return m_editor->sprite()->frameDuration(m_editor->frame()) /
+  // A Smart Object with "Override frame durations" plays this frame
+  // with its source's timing.
+  return doc::LayerSmartObject::frameDuration(m_editor->sprite(), m_editor->frame()) /
          m_editor->getAnimationSpeedMultiplier(); // The "speed multiplier" is a "duration divider"
 }
 

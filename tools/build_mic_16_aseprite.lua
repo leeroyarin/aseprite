@@ -1,4 +1,4 @@
-local outAseprite = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Music Store/Export/Instruments/Mic.aseprite"
+local outAseprite = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Instruments/Mic/Mic.aseprite"
 local refDir = "C:/Users/leero/Source/Repos/aseprite2/ref_instruments/mic/"
 
 local spr = Sprite(32, 60, ColorMode.RGB)

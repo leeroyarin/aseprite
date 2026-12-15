@@ -31,6 +31,7 @@
 #include "doc/image.h"
 #include "doc/images_map.h"
 #include "doc/layer.h"
+#include "doc/layer_smart_object.h"
 #include "doc/palette.h"
 #include "doc/primitives.h"
 #include "doc/selected_frames.h"
@@ -1070,7 +1071,7 @@ void DocExporter::captureSamples(Samples& samples, base::task_token& token)
         .outerTagName(outerTag ? outerTag->name() : "")
         .frame(outputFrame)
         .tagFrame(innerTag ? frame - innerTag->fromFrame() : outputFrame)
-        .duration(sprite->frameDuration(frame));
+        .duration(doc::LayerSmartObject::frameDuration(sprite, frame));
       ++outputFrame;
 
       std::string filename = filename_formatter(format, fnInfo);
@@ -1501,7 +1502,8 @@ void DocExporter::createDataFile(const Samples& samples, std::ostream& os, doc::
        << "    \"sourceSize\": { "
        << "\"w\": " << srcSize.w << ", "
        << "\"h\": " << srcSize.h << " },\n"
-       << "    \"duration\": " << sample.sprite()->frameDuration(sample.frame()) << "\n"
+       << "    \"duration\": "
+       << doc::LayerSmartObject::frameDuration(sample.sprite(), sample.frame()) << "\n"
        << "   }";
 
     if (++it != samples.end())

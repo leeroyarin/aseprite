@@ -510,7 +510,8 @@ function Apply-EpicJewelApron($bmp, $bandLo, $bandHi, $gem, $gemHi) {
     }
 }
 
-$outDirWorking = "I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments"
+$outDirWorking = "I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Grand Piano"
+New-Item -ItemType Directory -Force -Path "$outDirWorking\Variations","$outDirWorking\Previews" | Out-Null
 $localOutDir = "C:\Users\leero\Source\Repos\aseprite2\ref_instruments\grand_piano"
 $layerDir = "C:\Users\leero\AppData\Local\Temp\claude\2975b516535c99c5\122b1d71-7e79-49b0-8cf3-6753e169f3b9\scratchpad\layers"
 New-Item -ItemType Directory -Force -Path $layerDir | Out-Null
@@ -672,7 +673,7 @@ foreach ($v in $variations) {
 
     $id = $v.Id
     $bmp.Save("$localOutDir\GrandPiano_Var$id.png", [System.Drawing.Imaging.ImageFormat]::Png)
-    $bmp.Save("$outDirWorking\Grand Piano - Variation $id ($($v.Rarity) $($v.VarIdx)).png", [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Save("$outDirWorking\Variations\Grand Piano - Variation $id ($($v.Rarity) $($v.VarIdx)).png", [System.Drawing.Imaging.ImageFormat]::Png)
 
     if ($v.VarIdx -eq 1) {
         $rNum = $v.RarityIdx
@@ -693,7 +694,7 @@ foreach ($v in $variations) {
                 }
             }
         }
-        $p4.Save("$outDirWorking\Grand Piano-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
+        $p4.Save("$outDirWorking\Previews\Grand Piano-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
         $p4.Save("$localOutDir\Grand Piano-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
         $p4.Dispose()
     }
@@ -783,14 +784,14 @@ for ($r = 0; $r -lt 4; $r++) {
 
     $gr.Dispose()
     $rName = $variations[$r * 4].Rarity
-    $rStrip.Save("$outDirWorking\Grand Piano - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
+    $rStrip.Save("$outDirWorking\Previews\Grand Piano - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
     $rStrip.Save("$localOutDir\Grand Piano - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
     $rStrip.Dispose()
     $brushR.Dispose(); $brushBg.Dispose(); $penBorder.Dispose()
 }
 
 $g.Dispose()
-$sheet.Save("$outDirWorking\Grand Piano - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
+$sheet.Save("$outDirWorking\Previews\Grand Piano - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
 $sheet.Save("$localOutDir\Grand Piano - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
 $sheet.Dispose()
 

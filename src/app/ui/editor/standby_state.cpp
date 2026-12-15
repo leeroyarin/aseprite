@@ -99,6 +99,15 @@ using namespace ui;
 // main editor is untouched. Drawing, depth sculpting (its own
 // state), wheel zoom, selection making and moving selected
 // pixels inside a face all still work.
+// Total animation duration as played (Smart Object overrides included).
+static int playbackDuration(const doc::Sprite* sprite)
+{
+  int duration = 0;
+  for (doc::frame_t frame = 0; frame < sprite->totalFrames(); ++frame)
+    duration += doc::LayerSmartObject::frameDuration(sprite, frame);
+  return duration;
+}
+
 static bool isEasymetricPanelEditor(Editor* editor)
 {
   return editor && !editor->clipSpriteBounds().isEmpty();
@@ -800,8 +809,10 @@ bool StandbyState::onUpdateStatusBar(Editor* editor)
     if (sprite->totalFrames() > 1) {
       buf += fmt::format(" :frame: {} :clock: {}/{}",
                          site.frame() + editor->docPref().timeline.firstFrame(),
-                         human_readable_time(sprite->frameDuration(site.frame())).c_str(),
-                         human_readable_time(sprite->totalAnimationDuration()).c_str());
+                         human_readable_time(
+                           doc::LayerSmartObject::frameDuration(sprite, site.frame()))
+                           .c_str(),
+                         human_readable_time(playbackDuration(sprite)).c_str());
     }
 
     if ((editor->docPref().show.grid()) || (site.layer() && site.layer()->isTilemap())) {

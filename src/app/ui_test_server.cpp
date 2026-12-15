@@ -18,6 +18,7 @@
 #include "app/script/engine.h"
 #include "app/ui_context.h"
 #include "app/ui/editor/editor.h"
+#include "app/ui/touch_input.h"
 #include "base/time.h"
 #include "doc/cel.h"
 #include "doc/color.h"
@@ -581,7 +582,7 @@ private:
     ev.setPosition(gfx::Point(x, y));
     ev.setButton(button);
     ev.setModifiers(mods);
-    ev.setPointerType(os::PointerType::Mouse);
+    ev.setPointerType(m_pointerType);
     queue(ev);
   }
 
@@ -631,6 +632,13 @@ private:
     const os::KeyModifiers mods = modsFromString(cmd["mods"].string_value());
     const auto button = buttonFromString(cmd["button"].string_value());
     const double stepMs = cmd["stepMs"].is_number() ? cmd["stepMs"].number_value() : 16.0;
+    {
+      const std::string pointer = cmd["pointer"].string_value();
+      m_pointerType = (pointer == "touch"  ? os::PointerType::Touch :
+                       pointer == "pen"    ? os::PointerType::Pen :
+                       pointer == "eraser" ? os::PointerType::Eraser :
+                                             os::PointerType::Mouse);
+    }
 
     if (op == "ping") {
       setResult("pong", true);
@@ -674,6 +682,10 @@ private:
                                     { "enabled", w->isEnabled() },
                                     { "rect", rectToJson(w->bounds()) } });
       setResult("matches", arr);
+    }
+    else if (op == "touch_tap") {
+      // A recognized multi-finger tap, as if it came from the touch screen.
+      TouchInput::simulateTap(cmd["fingers"].int_value());
     }
     else if (op == "cursor") {
       setResult("cursor", cursorName(ui::get_mouse_cursor()));
@@ -844,6 +856,8 @@ private:
   double m_maxGapMs = 0;
   double m_nextAt = 0;
   std::deque<Step> m_steps;
+  // Pointer type of the current command's mouse events ("pointer": "touch"/"pen"/"eraser").
+  os::PointerType m_pointerType = os::PointerType::Mouse;
   Json m_id;
   Json m_result;
   std::string m_error;

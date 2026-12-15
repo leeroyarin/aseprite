@@ -3734,8 +3734,14 @@ Timeline::Hit Timeline::hitTest(ui::Message* msg, const gfx::Point& mousePos)
           is_copy_key_pressed(msg) ||
           // Drag with right-click
           (m_state == STATE_STANDBY && mouseMsg && mouseMsg->right()) ||
-          // Drag with left-click only if we are inside the range edges
+          // Drag with left-click only if we are inside the range edges.
+          // Not on the frame numbers: there a plain press always
+          // selects frames. A frame column is only a few times wider
+          // than the edge band, so pressing on a selected frame number
+          // (e.g. click, then press again and drag to extend) used to
+          // move that frame instead of selecting.
           (Preferences::instance().timeline.dragAndDropFromEdges() &&
+           hit.part != PART_HEADER_FRAME &&
            !gfx::Rect(outline).shrink(2 * outlineWidth()).contains(mousePos))) {
           hit.part = PART_RANGE_OUTLINE;
         }

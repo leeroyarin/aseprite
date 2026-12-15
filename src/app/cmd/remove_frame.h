@@ -29,6 +29,7 @@ protected:
 private:
   frame_t m_frame;
   int m_frameDuration;
+  bool m_keepDuration; // Smart Object "keep duration" flag of the removed frame
   CmdSequence m_seq;
   bool m_firstTime;
   bool m_frameRemoved;

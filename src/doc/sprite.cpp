@@ -17,6 +17,7 @@
 #include "doc/cels_range.h"
 #include "doc/image.h"
 #include "doc/layer.h"
+#include "doc/layer_smart_object.h"
 #include "doc/layer_tilemap.h"
 #include "doc/octree_map.h"
 #include "doc/palette.h"
@@ -469,11 +470,15 @@ void Sprite::addFrame(frame_t newFrame)
     setFrameDuration(i, frameDuration(i - 1));
 
   root()->displaceFrames(newFrame, +1);
+
+  // Smart Object "keep duration" flags follow their frames.
+  LayerSmartObject::shiftKeptDurationFrames(this, newFrame, +1);
 }
 
 void Sprite::removeFrame(frame_t frame)
 {
   root()->displaceFrames(frame, -1);
+  LayerSmartObject::shiftKeptDurationFrames(this, frame, -1);
 
   frame_t newTotal = m_frames - 1;
   for (frame_t i = frame; i < newTotal; ++i)

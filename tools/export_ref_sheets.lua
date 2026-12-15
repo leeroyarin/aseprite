@@ -1,8 +1,8 @@
-local dir = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Music Store/Export/Instruments/"
+local dir = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Instruments/"
 local outDir = "c:/Users/leero/Source/Repos/aseprite2/tools/"
 
 -- Export each layer of Grand Piano individually to understand its anatomy
-local gp = app.open(dir .. "Grand Piano.aseprite")
+local gp = app.open(dir .. "Grand Piano/Grand Piano.aseprite")
 if gp then
   local grp = gp.layers[2]
   for i, l in ipairs(grp.layers) do
@@ -32,7 +32,7 @@ local function exportStrip(file, outName)
   end
 end
 
-exportStrip("Cello.aseprite", "cello_strip.png")
-exportStrip("Saxophone.aseprite", "sax_strip.png")
-exportStrip("Trumphet.aseprite", "trumpet_strip.png")
-exportStrip("Trumbone.aseprite", "trombone_strip.png")
+exportStrip("Cello/Cello.aseprite", "cello_strip.png")
+exportStrip("Saxophone/Saxophone.aseprite", "sax_strip.png")
+exportStrip("Trumpet/Trumphet.aseprite", "trumpet_strip.png")
+exportStrip("Trombone/Trumbone.aseprite", "trombone_strip.png")

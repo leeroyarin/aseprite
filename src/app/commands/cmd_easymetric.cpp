@@ -24,6 +24,7 @@
 #include "app/doc_api.h"
 #include "app/easymetric/model_project.h"
 #include "app/easymetric/model_studio.h"
+#include "app/easymetric/panel_widgets.h"
 #include "app/i18n/strings.h"
 #include "app/extra_cel.h"
 #include "app/file/file.h"
@@ -5998,6 +5999,12 @@ protected:
         }
         break;
       case ui::kFocusEnterMessage: m_selectOnRelease = true; break;
+      // A plain wheel scrolls the Fields pane (it used to change the size
+      // under the mouse); Ctrl+wheel still steps it (2026-12-05).
+      case ui::kMouseWheelMessage:
+        if (!easymetric::wheelAdjustsValue(msg))
+          return ui::Widget::onProcessMessage(msg);
+        break;
       case ui::kMouseDownMessage:
         m_downPos = static_cast<ui::MouseMessage*>(msg)->position();
         break;
@@ -6838,18 +6845,24 @@ public:
     // mouse wheel scrolls it via the kMouseWheelMessage branch
     // in onProcessMessage (ui::View does not scroll on wheel
     // by itself — it needs an explicit scrollByMessage call).
+    // (2026-12-05) The View is an easymetric::ScrollPanel: the wheel
+    // scrolls it anywhere over the Fields, including over sliders and
+    // number fields, docked or floating.
     m_headers[kFaceCount + 1] = new PaneHeader("Fields");
     m_fieldsBox = new FieldsPanelBox;
-    m_fieldsView = new ui::View;
-    m_fieldsView->showScrollBars();
-    m_fieldsView->setExpansive(true);
-    m_fieldsView->attachToView(m_fieldsBox);
+    m_fieldsView = new easymetric::ScrollPanel(m_fieldsBox);
 
     buildFieldsControls();
 
+    m_fieldsColumn = new ui::VBox;
+    m_fieldsColumn->setChildSpacing(0);
+    m_fieldsColumn->setExpansive(true);
+    m_fieldsColumn->addChild(m_fieldsView);
+    m_fieldsColumn->addChild(m_fieldsFooter);
+
     m_panes[kFaceCount + 1] = new ui::VBox;
     m_panes[kFaceCount + 1]->addChild(m_headers[kFaceCount + 1]);
-    m_panes[kFaceCount + 1]->addChild(m_fieldsView);
+    m_panes[kFaceCount + 1]->addChild(m_fieldsColumn);
     m_fieldsPlaceholder = new ui::Label("Fields are in the floating window. Click Pop out in the Preview header to bring them back, or close the floating window.");
     m_fieldsPlaceholder->setVisible(false);
     m_panes[kFaceCount + 1]->addChild(m_fieldsPlaceholder);
@@ -6864,7 +6877,11 @@ public:
     hideDebugOverlays();
 
     // Timer for real-time 3D model update
-    m_timer.Tick.connect([this] { pollAndRender(false); });
+    m_timer.Tick.connect([this] {
+      pollAndRender(false);
+      if (m_fieldsView)
+        m_fieldsView->followFocus();
+    });
     m_timer.start();
 
     // Grid buttons start off (no grid is on at studio open);
@@ -8240,16 +8257,14 @@ protected:
         auto* mouseMsg = static_cast<ui::MouseMessage*>(msg);
         if (handlePanelWheel(mouseMsg))
           return true;
-        // Fields wheel (2026-11-07, William: the wheel did nothing
-        // in Fields and he had to drag the scrollbar): nothing in
-        // the chain ever scrolled the Fields View. ui::View does
-        // not handle kMouseWheelMessage itself; widgets that want
-        // wheel scrolling must call View::scrollByMessage
-        // explicitly (ui::ListBox, menus, etc. do). Surface-panel
-        // wheels are already handled above; Preview has its own
-        // wheel zoom. A wheel over the Fields pane scrolls it.
-        if (m_fieldsView && m_fieldsBox && m_fieldsView->viewportBounds().contains(mouseMsg->position())) {
-          ui::View::scrollByMessage(m_fieldsBox, mouseMsg);
+        // A wheel over the Fields normally never reaches here: the
+        // Fields View is an easymetric::ScrollPanel, which scrolls on
+        // any wheel its controls pass up (2026-12-05). This catches a
+        // wheel delivered to another studio widget (stale hover) while
+        // the mouse is over the docked Fields.
+        if (m_fieldsView && !m_previewFloating &&
+            m_fieldsView->viewportBounds().contains(mouseMsg->position())) {
+          m_fieldsView->scrollBy(mouseMsg);
           return true;
         }
         break;
@@ -8515,7 +8530,29 @@ private:
   {
     const int s = ui::guiscale();
     m_fieldsBox->setBorder(gfx::Border(4 * s));
-    m_fieldsBox->setChildSpacing(3 * s);
+    m_fieldsBox->setChildSpacing(4 * s);
+
+    // Fields layout (2026-12-05, Arin: "too many things to look out for",
+    // sliders stretched across whole rows with no way to type a value, and
+    // the pane was hard to scroll). The controls are grouped into
+    // collapsible sections (collapsed state is remembered), every slider
+    // has its own row with a typed value next to it, and Source / Render /
+    // Export / Exit sit in a footer under the scrolling area so they are
+    // always reachable. A plain wheel scrolls the pane anywhere; Ctrl+wheel
+    // adjusts the control under the mouse (see panel_widgets.h).
+    auto section = [this](const std::string& title, const std::string& key) {
+      auto* sec = new easymetric::Section(title, "six." + key);
+      m_fieldsBox->addChild(sec);
+      return sec->body();
+    };
+    ui::VBox* objectSec = section("Object", "object");
+    ui::VBox* cameraSec = section("Camera", "camera");
+    ui::VBox* pivotSec = section("Pivot", "pivot");
+    ui::VBox* lookSec = section("Render Style", "render");
+    ui::VBox* sizeSec = section("Model Size", "size");
+    ui::VBox* alignSec = section("Auto-align", "align");
+    ui::VBox* depthSec = section("Depth & Layers", "depth");
+    ui::VBox* previewSec = section("Preview", "preview");
 
     // Row 0: Objects (2026-11-17). Which object the panels edit, a guided
     // New object dialog, the focused object's place (X right, Y up, Z to
@@ -8529,7 +8566,7 @@ private:
       auto* newBtn = new ui::Button("New object...");
       row->addChild(new ui::Label("Object:"));
       row->addChild(m_objectCombo);
-      m_fieldsBox->addChild(row);
+      objectSec->addChild(row);
       // Short rows: the Fields pane can be under 200 px wide.
       auto* newRow = new ui::HBox;
       newRow->setChildSpacing(4 * s);
@@ -8542,7 +8579,7 @@ private:
       m_deleteObjBtn->setEnabled(false);
       newRow->addChild(newBtn);
       newRow->addChild(m_deleteObjBtn);
-      m_fieldsBox->addChild(newRow);
+      objectSec->addChild(newRow);
       m_deleteObjBtn->Click.connect([this] { deleteFocusedObject(); });
       m_objectCombo->Change.connect([this] {
         if (m_updatingObjectUi)
@@ -8567,10 +8604,10 @@ private:
       m_objRankCombo->setExpansive(true);
       rankRow->addChild(new ui::Label("In front:"));
       rankRow->addChild(m_objRankCombo);
-      m_fieldsBox->addChild(rankRow);
+      objectSec->addChild(rankRow);
       // Own row: next to Delete object or the rank combo it was cut off in a
       // narrow Fields pane (2026-11-18).
-      m_fieldsBox->addChild(m_showOthersCheck);
+      objectSec->addChild(m_showOthersCheck);
       m_objRankCombo->Change.connect([this] {
         if (m_updatingObjectUi)
           return;
@@ -8590,37 +8627,29 @@ private:
       });
     }
 
-    // Row 1: Rotation on Y-axis + Cam Angle
-    auto* rotRow = new ui::HBox;
-    rotRow->setChildSpacing(4 * s);
-    m_yawSlider = new ui::Slider(-180, 180, 45);
-    m_pitchSlider = new ui::Slider(-75, 75, 30);
-    m_yawSlider->setExpansive(true);
-    m_pitchSlider->setExpansive(true);
-    rotRow->addChild(new ui::Label("Y-Axis Rot:"));
-    rotRow->addChild(m_yawSlider);
-    rotRow->addChild(new ui::Label("Cam Angle:"));
-    rotRow->addChild(m_pitchSlider);
-    m_fieldsBox->addChild(rotRow);
+    // Camera: one slider per row, each with a typed value (they used to
+    // share one row, two squeezed sliders with no way to type a number).
+    m_yawSlider = new easymetric::ValueSlider("Y-Axis Rot", -180, 180, 45, 45);
+    m_pitchSlider = new easymetric::ValueSlider("Cam Angle", -75, 75, 30, 30);
+    cameraSec->addChild(m_yawSlider);
+    cameraSec->addChild(m_pitchSlider);
 
-    // Row 2: Pivot X/Y/Z + Center + Base
-    auto* pivRow = new ui::HBox;
-    pivRow->setChildSpacing(4 * s);
-    m_pivXSlider = new ui::Slider(0, 100, 50);
-    m_pivYSlider = new ui::Slider(0, 100, 50);
-    m_pivZSlider = new ui::Slider(0, 100, 50);
-    m_pivXSlider->setExpansive(true);
-    m_pivYSlider->setExpansive(true);
-    m_pivZSlider->setExpansive(true);
+    // Pivot X/Y/Z (percent of the model box) + Center / Base presets.
+    m_pivXSlider = new easymetric::ValueSlider("Pivot X %", 0, 100, 50, 50);
+    m_pivYSlider = new easymetric::ValueSlider("Pivot Y %", 0, 100, 50, 50);
+    m_pivZSlider = new easymetric::ValueSlider("Pivot Z %", 0, 100, 50, 50);
     auto* pivCenterBtn = new ui::Button("Center");
     auto* pivBaseBtn = new ui::Button("Base");
-    pivRow->addChild(new ui::Label("Pivot X/Y/Z:"));
-    pivRow->addChild(m_pivXSlider);
-    pivRow->addChild(m_pivYSlider);
-    pivRow->addChild(m_pivZSlider);
+    pivCenterBtn->setExpansive(true);
+    pivBaseBtn->setExpansive(true);
+    pivotSec->addChild(m_pivXSlider);
+    pivotSec->addChild(m_pivYSlider);
+    pivotSec->addChild(m_pivZSlider);
+    auto* pivRow = new ui::HBox;
+    pivRow->setChildSpacing(4 * s);
     pivRow->addChild(pivCenterBtn);
     pivRow->addChild(pivBaseBtn);
-    m_fieldsBox->addChild(pivRow);
+    pivotSec->addChild(pivRow);
 
     // Row 3: Tag / Angle Preset Dropdown + Save Tag
     auto* tagRow = new ui::HBox;
@@ -8632,7 +8661,7 @@ private:
     tagRow->addChild(new ui::Label("Tag / Angle:"));
     tagRow->addChild(m_tagCombo);
     tagRow->addChild(saveTagBtn);
-    m_fieldsBox->addChild(tagRow);
+    cameraSec->addChild(tagRow);
 
     // Row 4: Maps Toggles + Render Type Dropdown
     auto* mapRow = new ui::HBox;
@@ -8652,12 +8681,14 @@ private:
     m_renderTypeCombo->setSelectedItemIndex(0);
     m_renderTypeCombo->setExpansive(true);
 
+    // The render combo has its own row: next to the three map checkboxes
+    // it was squeezed to a few pixels in a narrow pane.
+    lookSec->addChild(m_renderTypeCombo);
     mapRow->addChild(new ui::Label("Maps:"));
     mapRow->addChild(m_mapDiffuseCheck);
     mapRow->addChild(m_mapNormalCheck);
     mapRow->addChild(m_mapDepthCheck);
-    mapRow->addChild(m_renderTypeCombo);
-    m_fieldsBox->addChild(mapRow);
+    lookSec->addChild(mapRow);
 
     auto& epref = Preferences::instance().easymetric;
     // Quantize the Diffuse lighting without changing painted texture colors.
@@ -8672,7 +8703,7 @@ private:
     shadesRow->addChild(new ui::Label(Strings::easymetric_model_shades_count()));
     shadesRow->addChild(m_shadesField);
     shadesRow->addChild(applyShades);
-    m_fieldsBox->addChild(shadesRow);
+    lookSec->addChild(shadesRow);
     m_shadesCheck->Click.connect([this] {
       Preferences::instance().easymetric.shadesEnabled(m_shadesCheck->isSelected());
       pollAndRender(true);
@@ -8704,17 +8735,15 @@ private:
     m_cutoutCheck->setSelected(true);
     symRow->addChild(m_strokeCheck);
     symRow->addChild(m_cutoutCheck);
-    m_fieldsBox->addChild(symRow);
+    lookSec->addChild(symRow);
 
     // Auto-align (persisted in the [easymetric] preferences section).
-    auto* alignRow = new ui::HBox;
-    alignRow->setChildSpacing(4 * s);
     m_autoAlignCheck = new ui::CheckBox("Auto-align views");
     m_autoAlignCheck->setSelected(epref.autoAlign());
     m_autoAlignCheck->Click.connect(
       [this] { Preferences::instance().easymetric.autoAlign(m_autoAlignCheck->isSelected()); });
-    m_alignLimitSlider = new ui::Slider(0, 16, std::clamp(epref.autoAlignLimit(), 0, 16));
-    m_alignLimitSlider->setExpansive(true);
+    m_alignLimitSlider =
+      new easymetric::ValueSlider("Max px", 0, 16, std::clamp(epref.autoAlignLimit(), 0, 16), 4);
     m_alignLimitSlider->Change.connect([this] {
       Preferences::instance().easymetric.autoAlignLimit(m_alignLimitSlider->getValue());
     });
@@ -8724,11 +8753,11 @@ private:
       Preferences::instance().easymetric.showCutouts(m_showCutoutsCheck->isSelected());
       pollAndRender(true);
     });
-    alignRow->addChild(m_autoAlignCheck);
-    alignRow->addChild(new ui::Label("max px:"));
-    alignRow->addChild(m_alignLimitSlider);
-    alignRow->addChild(m_showCutoutsCheck);
-    m_fieldsBox->addChild(alignRow);
+    // One control per row: the old single row (checkbox + slider + the
+    // long "Show cut voxels" checkbox) was wider than the pane.
+    alignSec->addChild(m_autoAlignCheck);
+    alignSec->addChild(m_alignLimitSlider);
+    lookSec->addChild(m_showCutoutsCheck);
 
     // (Row 5b, the per-face "Size:" combo with Top/Front/Right/... XY/YZ resizing,
     // was removed 2026-11-10 at William's request: the object is resized only
@@ -8775,11 +8804,12 @@ private:
     objRow->addChild(objYSlider);
     objRow->addChild(new ui::Label("D"));
     objRow->addChild(objZSlider);
-    m_fieldsBox->addChild(objRow);
+    sizeSec->addChild(objRow);
     auto* objRow2 = new ui::HBox;
     objRow2->setChildSpacing(4 * s);
+    applyObjBtn->setExpansive(true);
     objRow2->addChild(applyObjBtn);
-    m_fieldsBox->addChild(objRow2);
+    sizeSec->addChild(objRow2);
 
     auto* objRow3 = new ui::HBox;
     objRow3->setChildSpacing(4 * s);
@@ -8787,7 +8817,7 @@ private:
     objRow3->addChild(easyStartBtn);
     auto* blockBtn = new ui::Button("Start from block...");
     objRow3->addChild(blockBtn);
-    m_fieldsBox->addChild(objRow3);
+    sizeSec->addChild(objRow3);
     blockBtn->Click.connect([this] { openBlockDialog(); });
     easyStartBtn->Click.connect([this] {
       Doc* doc = m_docView->document();
@@ -8862,10 +8892,11 @@ private:
     m_liveBakeCheck = new ui::CheckBox("Live Sync");
     m_useFaceDepthCheck->setSelected(true);
 
-    depthRow->addChild(genFaceDepthBtn);
+    genFaceDepthBtn->setExpansive(true);
+    depthSec->addChild(genFaceDepthBtn);
     depthRow->addChild(m_useFaceDepthCheck);
     depthRow->addChild(m_liveBakeCheck);
-    m_fieldsBox->addChild(depthRow);
+    depthSec->addChild(depthRow);
 
     // NOTE (2026-11-07): the Depth Sculpt tool moved to the studio
     // tool strip (buildToolStrip / setToolMode); there is no Fields
@@ -8873,15 +8904,13 @@ private:
     // Depth from Base, Use Face Depth Layer, Live Sync) stay here.
 
     // Row 6b: 2-Layer Smart Object & Clipping Structure
-    auto* smartRow = new ui::HBox;
-    smartRow->setChildSpacing(4 * s);
+    // Stacked: side by side these two long buttons overflowed the pane.
     auto* setupSmartObjectsBtn = new ui::Button("Setup 2-Layer Smart Objects");
     auto* convertToGroupBtn = new ui::Button("Convert to Groups");
     setupSmartObjectsBtn->setExpansive(true);
     convertToGroupBtn->setExpansive(true);
-    smartRow->addChild(setupSmartObjectsBtn);
-    smartRow->addChild(convertToGroupBtn);
-    m_fieldsBox->addChild(smartRow);
+    depthSec->addChild(setupSmartObjectsBtn);
+    depthSec->addChild(convertToGroupBtn);
 
     // Zoom row: buttons + label mirror the preview widget's zoom, so
     // the rendering can also be zoomed without the mouse wheel.
@@ -8896,7 +8925,7 @@ private:
     zoomRow->addChild(zoomInBtn);
     zoomRow->addChild(zoomResetBtn);
     zoomRow->addChild(m_zoomLabel);
-    m_fieldsBox->addChild(zoomRow);
+    previewSec->addChild(zoomRow);
 
     // Preview Background row: colour picker + alpha.
     // Preview-only: it changes what the Preview pane shows
@@ -8908,13 +8937,11 @@ private:
     m_bgColorButton = new app::ColorButton(app::Color::fromRgb(0, 0, 0),
                                            doc::IMAGE_RGB,
                                            app::ColorButtonOptions());
-    m_bgAlphaSlider = new ui::Slider(0, 255, 0);
-    m_bgAlphaSlider->setExpansive(true);
+    m_bgAlphaSlider = new easymetric::ValueSlider("BG Alpha", 0, 255, 0, 0);
     bgRow->addChild(new ui::Label("Preview BG:"));
     bgRow->addChild(m_bgColorButton);
-    bgRow->addChild(new ui::Label("Alpha:"));
-    bgRow->addChild(m_bgAlphaSlider);
-    m_fieldsBox->addChild(bgRow);
+    previewSec->addChild(bgRow);
+    previewSec->addChild(m_bgAlphaSlider);
 
     // Floating column row: the Preview+Fields column in the
     // studio is small, so the whole column can be popped out
@@ -8933,7 +8960,16 @@ private:
       if (source->getSelectedItemIndex() == 1)
         switchStudioSource(m_docView, true);
     });
-    m_fieldsBox->addChild(source);
+    m_fieldsFooter = new FieldsPanelBox;
+    m_fieldsFooter->setExpansive(false);
+    m_fieldsFooter->setBorder(gfx::Border(4 * s));
+    m_fieldsFooter->setChildSpacing(4 * s);
+    auto* sourceRow = new ui::HBox;
+    sourceRow->setChildSpacing(4 * s);
+    source->setExpansive(true);
+    sourceRow->addChild(new ui::Label("Source:"));
+    sourceRow->addChild(source);
+    m_fieldsFooter->addChild(sourceRow);
 
     // Row 7: Action Buttons (Render, Export .OBJ, Exit)
     auto* actRow = new ui::HBox;
@@ -8947,19 +8983,25 @@ private:
     actRow->addChild(renderBtn);
     actRow->addChild(exportObjBtn);
     actRow->addChild(exitBtn);
-    m_fieldsBox->addChild(actRow);
+    m_fieldsFooter->addChild(actRow);
 
     // Event connections
     auto onParam = [this] {
       m_lastHash = 0;
       pollAndRender(true);
     };
-
-    m_yawSlider->Change.connect(onParam);
-    m_pitchSlider->Change.connect(onParam);
-    m_pivXSlider->Change.connect(onParam);
-    m_pivYSlider->Change.connect(onParam);
-    m_pivZSlider->Change.connect(onParam);
+    // Slider lag (2026-12-05): every slider step used to run a full poll +
+    // 3D render synchronously, several times per mouse move while dragging.
+    // A step now only marks the preview stale; the 33 ms timer renders the
+    // latest value once (throttled further while a drag is slow to render,
+    // see fieldsSliderDragging()). Releasing the slider or applying a typed
+    // value renders immediately.
+    auto onSliderStep = [this] { m_lastHash = 0; };
+    for (easymetric::ValueSlider* vs :
+         { m_yawSlider, m_pitchSlider, m_pivXSlider, m_pivYSlider, m_pivZSlider }) {
+      vs->Change.connect(onSliderStep);
+      vs->Commit.connect(onParam);
+    }
     m_mapDiffuseCheck->Click.connect(onParam);
     m_mapNormalCheck->Click.connect(onParam);
     m_mapDepthCheck->Click.connect(onParam);
@@ -8976,8 +9018,7 @@ private:
         const app::Color c = m_bgColorButton->getColor();
         m_previewWidget->setBackgroundColor(c.getRed(), c.getGreen(), c.getBlue(),
                                             m_bgAlphaSlider->getValue());
-        m_lastHash = 0;
-        pollAndRender(true);
+        m_lastHash = 0; // The timer re-renders within one tick.
       }
     };
     m_bgColorButton->Change.connect([applyBg](const app::Color&) { applyBg(); });
@@ -9670,6 +9711,12 @@ private:
     if (!force && (m_depthStrokeActive || anyPanelEditorBusy()) &&
         nowMs - m_lastRenderMs < std::max(120.0, 3.0 * m_lastRenderDurMs))
       return;
+    // Same idea while a Fields slider is dragged (2026-12-05): on a slow
+    // model, leave the UI at least as much time as the last render took, so
+    // the slider keeps following the mouse. The release renders at once.
+    if (!force && fieldsSliderDragging() &&
+        nowMs - m_lastRenderMs < std::max(33.0, 1.5 * m_lastRenderDurMs))
+      return;
     m_lastHash = h;
 
     render3DModel(data, yawDeg, pitchDeg, pivX, pivY, pivZ,
@@ -9695,8 +9742,28 @@ private:
       bakeToActiveDocLayers();
   }
 
+  bool fieldsSliderDragging() const
+  {
+    for (const easymetric::ValueSlider* vs :
+         { m_yawSlider, m_pitchSlider, m_pivXSlider, m_pivYSlider, m_pivZSlider })
+      if (vs && vs->isDragging())
+        return true;
+    return false;
+  }
+
 public:
   bool isPreviewFloating() const { return m_previewFloating; }
+
+  // Docks like the user does: closing the floating window docks the column
+  // through its Close signal. Calling dockPreview() alone left the emptied
+  // window open on screen.
+  void closeFloatingColumn()
+  {
+    if (m_previewFloating && m_previewWindow)
+      m_previewWindow->closeWindow(nullptr);
+    else
+      dockPreview();
+  }
 
   // ---- Ghost hints (see computeGhost) ----
   bool ghostOn() const { return m_ghostOn; }
@@ -10367,7 +10434,7 @@ public:
     // column can be read and used at full size. The old
     // preview-only pop-out is superseded; the script action
     // previewFloat and the Fields button call this same function.
-    if (m_previewFloating || !m_previewWidget || !m_fieldsView) return;
+    if (m_previewFloating || !m_previewWidget || !m_fieldsColumn) return;
     if (!m_previewWindow) {
       m_previewWindow = new ui::Window(ui::Window::WithTitleBar, "Easymetric Preview & Fields");
       m_previewWindow->setMoveable(true);
@@ -10388,16 +10455,24 @@ public:
     // the docked layout keeps its dynamic sizing.
     const gfx::Rect prevBounds = m_previewWidget->bounds();
     const gfx::Rect fieldsBounds = m_fieldsView->bounds();
+    const int gs = ui::guiscale();
     m_previewWidget->setSizeHint(
         gfx::Size(std::max(200, prevBounds.w), std::max(160, prevBounds.h)));
-    m_fieldsView->setSizeHint(
-        gfx::Size(std::max(200, fieldsBounds.w), std::max(160, fieldsBounds.h)));
+    // The hint goes on the scroll view, never on m_fieldsColumn: a ui::Box
+    // measures its spare room against its own size hint, so a fixed hint on
+    // the column left the scroll view its 8 px minimum in the floating
+    // window (Arin's screenshot, 2026-12-05). At least ~12 rows tall.
+    // Capped to under half the screen so preview + fields + footer +
+    // title bar still fit on a 1080p display at 2x UI scale.
+    const int screenH = ui::Manager::getDefault()->bounds().h;
+    const int fieldsH = std::clamp(fieldsBounds.h, 160 * gs, std::max(160 * gs, screenH * 45 / 100));
+    m_fieldsView->setSizeHint(gfx::Size(std::max(260 * gs, fieldsBounds.w), fieldsH));
     m_panes[kFaceCount]->removeChild(m_previewWidget);
-    m_panes[kFaceCount + 1]->removeChild(m_fieldsView);
+    m_panes[kFaceCount + 1]->removeChild(m_fieldsColumn);
     m_columnBox->addChild(m_previewWidget);
-    m_columnBox->addChild(m_fieldsView);
+    m_columnBox->addChild(m_fieldsColumn);
     m_previewWidget->setExpansive(true);
-    m_fieldsView->setExpansive(true);
+    m_fieldsColumn->setExpansive(true);
     for (int i = 0; i < 3; ++i)
       m_dockedColWpx[i] = m_colWpx[i];
     m_previewFloating = true;
@@ -10422,19 +10497,19 @@ public:
 
   void dockPreview()
   {
-    if (!m_previewFloating || !m_previewWidget || !m_fieldsView) return;
+    if (!m_previewFloating || !m_previewWidget || !m_fieldsColumn) return;
     // Called from the floating window's Close signal too: by
     // then the window is already closed by the manager, so
     // moving the widgets back here is safe, and the window
     // object itself is kept (closed) for the next pop-out.
     if (m_columnBox) {
       m_columnBox->removeChild(m_previewWidget);
-      m_columnBox->removeChild(m_fieldsView);
+      m_columnBox->removeChild(m_fieldsColumn);
     }
     m_panes[kFaceCount]->addChild(m_previewWidget);
-    m_panes[kFaceCount + 1]->addChild(m_fieldsView);
+    m_panes[kFaceCount + 1]->addChild(m_fieldsColumn);
     m_previewWidget->setExpansive(true);
-    m_fieldsView->setExpansive(true);
+    m_fieldsColumn->setExpansive(true);
     m_previewFloating = false;
     for (int i = 0; i < 3; ++i)
       m_colWpx[i] = m_dockedColWpx[i];
@@ -11089,16 +11164,20 @@ private:
   // Preview & Fields
   EasymetricPreviewWidget* m_previewWidget = nullptr;
   FieldsPanelBox* m_fieldsBox = nullptr;
-  ui::View* m_fieldsView = nullptr;
+  easymetric::ScrollPanel* m_fieldsView = nullptr;
+  // Fields column = the scrolling Fields + the fixed footer (Source,
+  // Render, Export, Exit). This is what moves into the floating window.
+  ui::VBox* m_fieldsColumn = nullptr;
+  FieldsPanelBox* m_fieldsFooter = nullptr;
   bool m_savedZoomWithWheel = true;
   bool m_restoreZoomWithWheel = false;
 
   // Fields controls
-  ui::Slider* m_yawSlider = nullptr;
-  ui::Slider* m_pitchSlider = nullptr;
-  ui::Slider* m_pivXSlider = nullptr;
-  ui::Slider* m_pivYSlider = nullptr;
-  ui::Slider* m_pivZSlider = nullptr;
+  easymetric::ValueSlider* m_yawSlider = nullptr;
+  easymetric::ValueSlider* m_pitchSlider = nullptr;
+  easymetric::ValueSlider* m_pivXSlider = nullptr;
+  easymetric::ValueSlider* m_pivYSlider = nullptr;
+  easymetric::ValueSlider* m_pivZSlider = nullptr;
   ui::ComboBox* m_tagCombo = nullptr;
   ui::CheckBox* m_mapDiffuseCheck = nullptr;
   ui::CheckBox* m_mapNormalCheck = nullptr;
@@ -11121,7 +11200,7 @@ private:
   PaneActionButton* m_previewPopoutHeaderBtn = nullptr;
   bool m_previewFloating = false;
   app::ColorButton* m_bgColorButton = nullptr;
-  ui::Slider* m_bgAlphaSlider = nullptr;
+  easymetric::ValueSlider* m_bgAlphaSlider = nullptr;
   // Studio tool strip (2026-11-07, William: the Depth tool must live
   // in a toolbar, not in Fields): Draw / Depth Sculpt toggle buttons
   // plus the Plus/Minus mode and brush size, in a strip across the
@@ -11203,7 +11282,7 @@ private:
   int m_lastOverlayPx = 0;
   // Auto-align (see planFaceAlign).
   ui::CheckBox* m_autoAlignCheck = nullptr;
-  ui::Slider* m_alignLimitSlider = nullptr;
+  easymetric::ValueSlider* m_alignLimitSlider = nullptr;
   ui::CheckBox* m_showCutoutsCheck = nullptr;
   DocUndo* m_undoObserved = nullptr;
   int m_pendingAlignFace = -1;
@@ -11723,8 +11802,8 @@ protected:
             if (auto* multiPane = dynamic_cast<EasymetricMultiPaneView*>(docView->multiPaneLayout())) {
               const std::string mode = m_params.has_param("mode") ? m_params.get("mode") : "toggle";
               if (mode == "pop") multiPane->popOutPreview();
-              else if (mode == "dock") multiPane->dockPreview();
-              else if (multiPane->isPreviewFloating()) multiPane->dockPreview();
+              else if (mode == "dock") multiPane->closeFloatingColumn();
+              else if (multiPane->isPreviewFloating()) multiPane->closeFloatingColumn();
               else multiPane->popOutPreview();
             }
           }

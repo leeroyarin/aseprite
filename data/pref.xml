@@ -246,6 +246,13 @@
       <option id="api" type="std::string" />
       <option id="set_cursor_fix" type="bool" default="true" />
     </section>
+    <section id="touch">
+      <option id="pen_mode_when_detected" type="bool" default="true" />
+      <option id="pen_mode_always" type="bool" default="false" />
+      <option id="pen_detected" type="bool" default="false" />
+      <option id="two_finger_tap_undo" type="bool" default="true" />
+      <option id="three_finger_tap_redo" type="bool" default="true" />
+    </section>
     <section id="session_recorder">
       <option id="enabled" type="bool" default="true" />
       <option id="screenshots" type="bool" default="true" />
@@ -257,6 +264,8 @@
       <option id="show_cutouts" type="bool" default="false" />
       <option id="shades_enabled" type="bool" default="false" />
       <option id="shades" type="int" default="3" />
+      <option id="collapsed_sections" type="std::string" />
+      <option id="model_sidebar_width" type="int" default="300" />
     </section>
     <section id="experimental">
       <option id="multiple_windows" type="bool" default="false" />

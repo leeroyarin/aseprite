@@ -194,6 +194,10 @@ public:
     smStatesApply()->Click.connect([this] { applyAnimationStates(smStates()->text()); });
     smStatesNew()->Click.connect([this] { onNewAnimationState(); });
     smReset()->Click.connect([this] { onResetSmartTransform(); });
+    smOverrideDurations()->Click.connect([this] {
+      if (!m_selfUpdate)
+        applyOverrideDurations(smOverrideDurations()->isSelected());
+    });
     m_timer.Tick.connect([this] { onCommitChange(); });
     userData()->Click.connect([this] { onToggleUserData(); });
     tileset()->Click.connect([this] { onTileset(); });
@@ -852,6 +856,39 @@ private:
     }
   }
 
+  bool applyOverrideDurations(const bool state)
+  {
+    if (m_pendingChanges)
+      onCommitChange();
+
+    const auto smartTargets = collectSmartLayers(/*editableOnly=*/true);
+    if (smartTargets.empty())
+      return false;
+
+    try {
+      base::ScopedValue switchSelf(m_selfUpdate, true);
+      ContextWriter writer(UIContext::instance());
+      Tx tx(writer, Strings::layer_properties_sm_override_durations());
+      for (auto* smart : smartTargets) {
+        if (smart->overrideFrameDurations() == state)
+          continue;
+        auto data = smart->userData();
+        data.properties("smart_object")["override_durations"] = state;
+        tx(new cmd::SetUserData(smart, data, m_document));
+      }
+      tx.commit();
+      if (m_layer)
+        m_userDataView.configureAndSet(m_layer->userData(), propertiesGrid());
+      // The timeline shows frame durations; let it repaint.
+      update_screen_for_document(m_document);
+      return true;
+    }
+    catch (const std::exception& e) {
+      Console::showException(e);
+      return false;
+    }
+  }
+
   void onNewAnimationState()
   {
     const auto smartTargets = collectSmartLayers(/*editableOnly=*/true);
@@ -1053,6 +1090,8 @@ private:
     smScaleBox()->setVisible(smartVisibility);
     smActionsLabel()->setVisible(smartVisibility);
     smActionsBox()->setVisible(smartVisibility);
+    smTimingLabel()->setVisible(smartVisibility);
+    smOverrideDurations()->setVisible(smartVisibility);
 
     if (smartVisibility) {
       const bool editable = !editableSm.empty();
@@ -1089,6 +1128,8 @@ private:
       smFlipV()->setSelected(transform.flipV);
       smFlipV()->setEnabled(editable);
       smReset()->setEnabled(editable);
+      smOverrideDurations()->setSelected(primarySm->overrideFrameDurations());
+      smOverrideDurations()->setEnabled(editable);
     }
 
     if (tileset()->isVisible() != tilemapVisibility) {

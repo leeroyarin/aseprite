@@ -31,6 +31,7 @@ class DrawingState : public StandbyState,
 public:
   DrawingState(Editor* editor, tools::ToolLoop* loop, const DrawingType type);
   virtual ~DrawingState();
+  virtual LeaveAction onLeaveState(Editor* editor, EditorState* newState) override;
   virtual void onBeforePopState(Editor* editor) override;
   virtual bool onMouseDown(Editor* editor, ui::MouseMessage* msg) override;
   virtual bool onMouseUp(Editor* editor, ui::MouseMessage* msg) override;
@@ -75,6 +76,7 @@ private:
   void onBeforeCommandExecution(CommandExecutionEvent& ev);
   void destroyLoopIfCanceled(Editor* editor);
   void destroyLoop(Editor* editor);
+  void leaveState(Editor* editor);
 
   // DelayedMouseMoveDelegate impl
   void onCommitMouseMove(Editor* editor, const gfx::PointF& spritePos) override;

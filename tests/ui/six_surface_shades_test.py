@@ -67,8 +67,15 @@ app.command.EasymetricStudio()
     check("studio reopen retains the setting",
           t.state()["studio"]["shadesEnabled"] and t.state()["studio"]["shades"] == 2)
     render = lambda: t.find(cls="Button", text="&Render")[0]["rect"]
-    reveal(t, render)
+    # Render sits in the Fields footer (2026-12-05), pinned under the
+    # scrolling area, so it is reachable without scrolling.
+    viewport = t.state()["studio"]["fieldsViewport"]
     x, y, w, h = render()
+    check("Render is pinned below the scrolling Fields", y >= viewport[1] + viewport[3])
+    # Render bakes the last preview; a freshly reopened studio needs about
+    # a second for its first render (the old test spent that time
+    # scrolling Render into view).
+    t.sleep(1500)
     t.click(x + w // 2, y + h // 2)
     t.sleep(400)
     output = t.lua('''
@@ -93,4 +100,4 @@ print("SHADE_LEVELS=" .. n)
 ''')
     check("Render bakes two shades into Iso_Diffuse", "SHADE_LEVELS=2" in output)
 
-print("7/7 passed")
+print("8/8 passed")

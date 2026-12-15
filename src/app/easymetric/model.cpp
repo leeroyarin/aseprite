@@ -5,6 +5,7 @@
 // the End-User License Agreement for Aseprite.
 
 #include "app/easymetric/model.h"
+#include "app/easymetric/model_animation.h"
 
 // cgltf 1.15, vendored verbatim under its MIT license.
 #define CGLTF_IMPLEMENTATION
@@ -242,6 +243,22 @@ struct Channel {
   cgltf_animation_path_type path;
   cgltf_interpolation_type interpolation;
   std::vector<float> times, values;
+  Quat mean{ 0, 0, 0, 1 }; // Average rotation of a rotation channel (Activity).
+};
+
+// Joints the pose tweaks bend, found by humanoidKey() at load. -1 = missing.
+struct Rig {
+  int hips = -1, head = -1;
+  std::array<int, 3> spine{ -1, -1, -1 };
+  int leftArm = -1, rightArm = -1, leftForeArm = -1, rightForeArm = -1;
+  int leftUpLeg = -1, rightUpLeg = -1, leftFoot = -1, rightFoot = -1;
+  // Child joint of each node above, for the bone direction; -1 = none.
+  std::vector<int> child;
+  // Rest body frame in model space and the hips' rest world rotation.
+  Vec3 lateral, up, forward;
+  Quat hipsRest{ 0, 0, 0, 1 };
+  float legLength = 0;
+  bool valid = false;
 };
 
 struct JpegError {
@@ -469,6 +486,7 @@ struct Model::Data {
   std::vector<int> nodeOrder;
   std::vector<std::vector<Mat>> bind;
   Bounds bounds;
+  Rig rig;
 };
 
 namespace {
@@ -683,7 +701,7 @@ void readAnimation(Model::Data& out, const Canceled& canceled)
     checkpoint(canceled);
     const auto& animation = gltf.animations[i];
     auto& channels = out.channels.emplace_back();
-    Clip clip{ animation.name ? animation.name : "Clip " + std::to_string(i + 1), 0 };
+    Clip clip{ animation.name ? animation.name : "Clip " + std::to_string(i + 1), 0, int(i) };
     for (std::size_t j = 0; j < animation.channels_count; ++j) {
       const auto& channel = animation.channels[j];
       if (!channel.target_node || channel.target_path == cgltf_animation_path_type_weights ||
@@ -714,6 +732,25 @@ void readAnimation(Model::Data& out, const Canceled& canceled)
                                    std::greater_equal<float>{}) == result.times.end(),
               "easymetric_model.issue_glb_timestamps_must_increase_and_be_within_ten");
       clip.duration = std::max(clip.duration, int(std::ceil(double(result.times.back()) * 1000)));
+      if (result.path == cgltf_animation_path_type_rotation) {
+        // Sign-aligned average of the keys: the pose Activity scales around.
+        const std::size_t keyStride = 4 * stride, first = stride == 3 ? 4 : 0;
+        std::array<double, 4> sum{};
+        Quat reference{};
+        for (std::size_t k = 0; k + keyStride <= result.values.size(); k += keyStride) {
+          const float* q = result.values.data() + k + first;
+          if (k == 0)
+            std::copy_n(q, 4, reference.begin());
+          const float sign = q[0] * reference[0] + q[1] * reference[1] + q[2] * reference[2] +
+                                 q[3] * reference[3] <
+                               0 ?
+                             -1.0f :
+                             1.0f;
+          for (int c = 0; c < 4; ++c)
+            sum[c] += sign * q[c];
+        }
+        result.mean = normalized({ float(sum[0]), float(sum[1]), float(sum[2]), float(sum[3]) });
+      }
       channels.push_back(std::move(result));
     }
     if (!channels.empty() && clip.duration > 0)
@@ -766,10 +803,108 @@ void interpolate(const Channel& channel, float time, float* value, std::size_t n
   }
 }
 
-std::vector<Mat> worldMatrices(const Model::Data& data, int clip, float time)
+// Pose tweak strength at 100%, in degrees.
+constexpr float kPostureDegrees = 12;    // Per spine joint (up to three).
+constexpr float kGuardArmDegrees = 40;   // Upper arms forward.
+constexpr float kGuardElbowDegrees = 60; // Forearms forward (positive Guard only).
+constexpr float kArmSpaceDegrees = 30;   // Upper arms away from the body.
+constexpr float kStanceDegrees = 14;     // Thighs away from the body.
+
+bool hasPoseTweaks(const Settings& s)
+{
+  return s.posture != 0 || s.guard != 0 || s.armSpace != 0 || s.stance != 0;
+}
+
+Quat inverse(Quat q)
+{
+  return { -q[0], -q[1], -q[2], q[3] };
+}
+
+Quat axisAngle(Vec3 axis, float angle)
+{
+  const float s = std::sin(angle / 2);
+  return { axis.x * s, axis.y * s, axis.z * s, std::cos(angle / 2) };
+}
+
+// `q` relative to `mean`, with the difference scaled by `amount`.
+Quat amplify(Quat mean, Quat q, float amount)
+{
+  Quat d = multiply(inverse(mean), q);
+  if (d[3] < 0)
+    for (float& x : d)
+      x = -x;
+  const Vec3 axis = vec(d.data());
+  const float s = length(axis);
+  if (s < 1e-7f)
+    return q;
+  const float angle = 2 * std::atan2(s, d[3]);
+  return normalized(multiply(mean, axisAngle(axis * (1 / s), angle * amount)));
+}
+
+// Rotation part of a world matrix that may carry scale.
+Quat rotationOf(const Mat& m)
+{
+  const Vec3 x = unit(vec(m.data()));
+  const Vec3 y = unit(vec(m.data() + 4) - x * dot(x, vec(m.data() + 4)));
+  const Vec3 z = cross(x, y);
+  const float trace = x.x + y.y + z.z;
+  Quat q;
+  if (trace > 0) {
+    const float s = std::sqrt(trace + 1) * 2;
+    q = { (y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25f * s };
+  }
+  else if (x.x > y.y && x.x > z.z) {
+    const float s = std::sqrt(1 + x.x - y.y - z.z) * 2;
+    q = { 0.25f * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s };
+  }
+  else if (y.y > z.z) {
+    const float s = std::sqrt(1 + y.y - x.x - z.z) * 2;
+    q = { (y.x + x.y) / s, 0.25f * s, (z.y + y.z) / s, (z.x - x.z) / s };
+  }
+  else {
+    const float s = std::sqrt(1 + z.z - x.x - y.y) * 2;
+    q = { (z.x + x.z) / s, (z.y + y.z) / s, 0.25f * s, (x.y - y.x) / s };
+  }
+  return normalized(q);
+}
+
+// Rotates a world matrix about its own origin; descendants follow.
+void turn(Mat& m, Quat q)
+{
+  for (int c = 0; c < 3; ++c) {
+    const Vec3 v = rotate(q, vec(m.data() + 4 * c));
+    m[4 * c] = v.x;
+    m[4 * c + 1] = v.y;
+    m[4 * c + 2] = v.z;
+  }
+}
+
+// Swings the bone from `m` towards the child at `childOffset` (parent space)
+// by `degrees` towards `toward`. Returns the applied world rotation.
+Quat swing(Mat& m, Vec3 childOffset, Vec3 toward, float degrees)
+{
+  if (degrees == 0)
+    return { 0, 0, 0, 1 };
+  const Vec3 origin = vec(m.data() + 12);
+  const Vec3 dir = unit(transform(m, childOffset) - origin);
+  const Vec3 axis = cross(dir, toward);
+  const float n = length(axis);
+  if (n < 1e-4f)
+    return { 0, 0, 0, 1 };
+  const Quat q = axisAngle(axis * (1 / n), radians(degrees));
+  turn(m, q);
+  return q;
+}
+
+// `settings` adds Activity (needs a clip) and the humanoid pose tweaks.
+std::vector<Mat> worldMatrices(const Model::Data& data,
+                               int clip,
+                               float time,
+                               const Settings* settings = nullptr)
 {
   const auto& gltf = *data.gltf;
   std::vector<cgltf_node> nodes(gltf.nodes, gltf.nodes + gltf.nodes_count);
+  const float activity = settings && clip >= 0 ? settings->activity / 100 : 1;
   if (clip >= 0) {
     for (const auto& channel : data.channels[clip]) {
       auto& node = nodes[channel.node];
@@ -779,19 +914,159 @@ std::vector<Mat> worldMatrices(const Model::Data& data, int clip, float time)
           break;
         case cgltf_animation_path_type_rotation:
           interpolate(channel, time, node.rotation, 4);
+          if (activity != 1) {
+            Quat q;
+            std::copy_n(node.rotation, 4, q.begin());
+            q = amplify(channel.mean, q, activity);
+            std::copy(q.begin(), q.end(), node.rotation);
+          }
           break;
         case cgltf_animation_path_type_scale: interpolate(channel, time, node.scale, 3); break;
         default:                              break;
       }
     }
   }
+  const Rig& rig = data.rig;
+  const bool tweak = settings && rig.valid && hasPoseTweaks(*settings);
+  Vec3 lateral = rig.lateral, up = rig.up, forward = rig.forward;
+  Quat leftLeg{ 0, 0, 0, 1 }, rightLeg{ 0, 0, 0, 1 };
   std::vector<Mat> world(nodes.size());
   for (int id : data.nodeOrder) {
     cgltf_node_transform_local(&nodes[id], world[id].data());
     if (nodes[id].parent)
       world[id] = multiply(world[indexOf(gltf.nodes, nodes[id].parent)], world[id]);
+    if (!tweak)
+      continue;
+    const Settings& s = *settings;
+    Mat& m = world[id];
+    const auto bend = [&](Vec3 toward, float percent, float degrees) -> Quat {
+      const int c = rig.child[id];
+      if (c < 0)
+        return { 0, 0, 0, 1 };
+      const auto& child = nodes[c];
+      return swing(m,
+                   child.has_matrix ? vec(child.matrix + 12) : vec(child.translation),
+                   toward,
+                   percent / kMaxTweak * degrees);
+    };
+    if (id == rig.hips) {
+      // The body frame follows the hips, so turning clips lean the right way.
+      const Quat body = multiply(rotationOf(m), inverse(rig.hipsRest));
+      lateral = rotate(body, rig.lateral);
+      up = rotate(body, rig.up);
+      forward = rotate(body, rig.forward);
+      if (s.stance != 0) {
+        // Spread legs get shorter vertically; lower the hips to keep the feet down.
+        const float a = radians(std::abs(s.stance) / kMaxTweak * kStanceDegrees);
+        const Vec3 drop = up * (rig.legLength * (1 - std::cos(a)));
+        m[12] -= drop.x;
+        m[13] -= drop.y;
+        m[14] -= drop.z;
+      }
+    }
+    else if (id == rig.spine[0] || id == rig.spine[1] || id == rig.spine[2]) {
+      bend(forward, s.posture, kPostureDegrees);
+    }
+    else if (id == rig.leftArm || id == rig.rightArm) {
+      bend(id == rig.leftArm ? lateral : lateral * -1, s.armSpace, kArmSpaceDegrees);
+      bend(forward, s.guard, kGuardArmDegrees);
+    }
+    else if (id == rig.leftForeArm || id == rig.rightForeArm) {
+      bend(forward, std::max(0.0f, s.guard), kGuardElbowDegrees);
+    }
+    else if (id == rig.leftUpLeg) {
+      leftLeg = bend(lateral, s.stance, kStanceDegrees);
+    }
+    else if (id == rig.rightUpLeg) {
+      rightLeg = bend(lateral * -1, s.stance, kStanceDegrees);
+    }
+    else if (id == rig.leftFoot || id == rig.rightFoot) {
+      // Keep the soles' orientation when the thighs swing out.
+      turn(m, inverse(id == rig.leftFoot ? leftLeg : rightLeg));
+    }
   }
   return world;
+}
+
+void findRig(Model::Data& out)
+{
+  const auto& gltf = *out.gltf;
+  auto& rig = out.rig;
+  rig.child.assign(gltf.nodes_count, -1);
+  // Skin joints first, so a mesh node named like a bone never wins.
+  std::vector<int> candidates;
+  for (std::size_t s = 0; s < gltf.skins_count; ++s)
+    for (std::size_t j = 0; j < gltf.skins[s].joints_count; ++j)
+      candidates.push_back(indexOf(gltf.nodes, gltf.skins[s].joints[j]));
+  for (std::size_t i = 0; i < gltf.nodes_count; ++i)
+    candidates.push_back(int(i));
+  std::vector<std::pair<std::string, int>> byKey;
+  const auto get = [&](const char* key) {
+    for (const auto& [k, id] : byKey)
+      if (k == key)
+        return id;
+    return -1;
+  };
+  for (int id : candidates) {
+    const char* name = gltf.nodes[id].name;
+    if (!name)
+      continue;
+    auto key = humanoidKey(name);
+    if (!key.empty() && get(key.c_str()) < 0)
+      byKey.emplace_back(std::move(key), id);
+  }
+  rig.hips = get("hips");
+  rig.head = get("head");
+  rig.spine = { get("spine"), get("spine1"), get("spine2") };
+  rig.leftArm = get("leftarm");
+  rig.rightArm = get("rightarm");
+  rig.leftForeArm = get("leftforearm");
+  rig.rightForeArm = get("rightforearm");
+  rig.leftUpLeg = get("leftupleg");
+  rig.rightUpLeg = get("rightupleg");
+  rig.leftFoot = get("leftfoot");
+  rig.rightFoot = get("rightfoot");
+  const auto link = [&](int from, std::initializer_list<const char*> keys) {
+    if (from < 0)
+      return;
+    for (const char* key : keys) {
+      const int c = get(key);
+      if (c >= 0 && gltf.nodes[c].parent == &gltf.nodes[from]) {
+        rig.child[from] = c;
+        return;
+      }
+    }
+  };
+  link(rig.spine[0], { "spine1", "spine2", "neck", "head" });
+  link(rig.spine[1], { "spine2", "neck", "head" });
+  link(rig.spine[2], { "neck", "head" });
+  link(rig.leftArm, { "leftforearm" });
+  link(rig.rightArm, { "rightforearm" });
+  link(rig.leftForeArm, { "lefthand" });
+  link(rig.rightForeArm, { "righthand" });
+  link(rig.leftUpLeg, { "leftleg" });
+  link(rig.rightUpLeg, { "rightleg" });
+
+  int top = rig.head;
+  for (int i = 2; top < 0 && i >= 0; --i)
+    top = rig.spine[i];
+  if (rig.hips < 0 || top < 0 || rig.leftUpLeg < 0 || rig.rightUpLeg < 0 || rig.leftArm < 0 ||
+      rig.rightArm < 0)
+    return;
+  const auto rest = worldMatrices(out, -1, 0);
+  const auto pos = [&](int id) { return vec(rest[id].data() + 12); };
+  const Vec3 up = unit(pos(top) - pos(rig.hips));
+  Vec3 lateral = pos(rig.leftUpLeg) - pos(rig.rightUpLeg);
+  lateral = unit(lateral - up * dot(lateral, up));
+  if (length(up) < 0.5f || length(lateral) < 0.5f)
+    return;
+  rig.up = up;
+  rig.lateral = lateral;
+  rig.forward = cross(lateral, up);
+  rig.hipsRest = rotationOf(rest[rig.hips]);
+  if (rig.leftFoot >= 0)
+    rig.legLength = length(pos(rig.leftFoot) - pos(rig.leftUpLeg));
+  rig.valid = true;
 }
 
 // For a skinned character, anchor the highest animated translation on the
@@ -844,14 +1119,14 @@ void posedPrimitives(const Model::Data& data,
                      F f,
                      const Settings* settings = nullptr)
 {
-  const auto world = worldMatrices(data, clip, time);
+  const auto world = worldMatrices(data, clip, time, settings);
   const auto& gltf = *data.gltf;
   Vec3 heldDelta;
   if (settings && clip >= 0 &&
       (settings->holdPositionX || settings->holdPositionY || settings->holdPositionZ)) {
     const int anchor = motionAnchor(data, clip);
     if (anchor >= 0) {
-      const auto reference = worldMatrices(data, clip, settings->start / 1000.0f);
+      const auto reference = worldMatrices(data, clip, settings->start / 1000.0f, settings);
       heldDelta = { settings->holdPositionX ? world[anchor][12] - reference[anchor][12] : 0,
                     settings->holdPositionY ? world[anchor][13] - reference[anchor][13] : 0,
                     settings->holdPositionZ ? world[anchor][14] - reference[anchor][14] : 0 };
@@ -1029,6 +1304,7 @@ Model::Model(std::vector<uint8_t> bytes, const Canceled& canceled)
   }
 
   readAnimation(out, canceled);
+  findRig(out);
   posedPrimitives(out, -1, 0, canceled, [&](const Primitive&, const auto& posed, bool) {
     for (const auto& v : posed)
       out.bounds.add(v.p);
@@ -1047,6 +1323,10 @@ const std::vector<Clip>& Model::clips() const
 const std::vector<std::string>& Model::warnings() const
 {
   return m_data->warnings;
+}
+bool Model::humanoid() const
+{
+  return m_data->rig.valid;
 }
 
 int duration(const Settings& settings)
@@ -1098,6 +1378,11 @@ void Model::validate(const Settings& s) const
           "easymetric_model.issue_invalid_model_or_camera_settings");
   require(std::isfinite(s.shadowStrength) && s.shadowStrength >= 0 && s.shadowStrength <= 1,
           "easymetric_model.issue_invalid_lighting_settings");
+  for (const float tweak : { s.posture, s.guard, s.armSpace, s.stance })
+    require(std::isfinite(tweak) && std::abs(tweak) <= kMaxTweak,
+            "easymetric_model.issue_invalid_pose_tweaks");
+  require(std::isfinite(s.activity) && s.activity >= 0 && s.activity <= kMaxActivity,
+          "easymetric_model.issue_invalid_pose_tweaks");
   require(s.shades >= kMinShades && s.shades <= kMaxShades &&
             s.outlineWidth >= kMinOutlineWidth && s.outlineWidth <= kMaxOutlineWidth,
           "easymetric_model.issue_invalid_shading_or_outline_settings");

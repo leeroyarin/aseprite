@@ -11,6 +11,7 @@
 #include "app/doc.h"
 #include "app/doc_undo.h"
 #include "app/easymetric/model.h"
+#include "app/easymetric/model_animation.h"
 #include "app/easymetric/model_project.h"
 #include "app/file/file.h"
 #include "app/tx.h"
@@ -28,6 +29,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <png.h>
 #include <set>
@@ -155,6 +157,169 @@ std::vector<uint8_t> shadowTestScene()
                      {"bufferView":1,"componentType":5126,"count":8,"type":"VEC3"},
                      {"bufferView":2,"componentType":5125,"count":12,"type":"SCALAR"}]})",
     std::move(data));
+}
+
+int lastOpaqueX(const Image& image)
+{
+  int result = -1;
+  for (int y = 0; y < image.height; ++y)
+    for (int x = 0; x < image.width; ++x)
+      if (image.rgba[(y * image.width + x) * 4 + 3])
+        result = std::max(result, x);
+  return result;
+}
+
+int firstOpaqueY(const Image& image)
+{
+  for (int y = 0; y < image.height; ++y)
+    for (int x = 0; x < image.width; ++x)
+      if (image.rgba[(y * image.width + x) * 4 + 3])
+        return y;
+  return image.height;
+}
+
+// A T-pose humanoid with Mixamo joint names (no prefix), facing +Z, one
+// small triangle bound to each joint. Rest rotations are identity.
+struct HumanoidJoint {
+  const char* name;
+  int parent; // Index into kHumanoid, -1 = Armature.
+  Vec3 world;
+};
+const HumanoidJoint kHumanoid[] = {
+  { "Hips",         -1, { 0, 1, 0 }          },
+  { "Spine",        0,  { 0, 1.2f, 0 }       },
+  { "Head",         1,  { 0, 1.6f, 0 }       },
+  { "LeftUpLeg",    0,  { 0.1f, 1, 0 }       },
+  { "LeftLeg",      3,  { 0.1f, 0.5f, 0 }    },
+  { "LeftFoot",     4,  { 0.1f, 0.05f, 0 }   },
+  { "RightUpLeg",   0,  { -0.1f, 1, 0 }      },
+  { "RightLeg",     6,  { -0.1f, 0.5f, 0 }   },
+  { "RightFoot",    7,  { -0.1f, 0.05f, 0 }  },
+  { "LeftArm",      1,  { 0.15f, 1.45f, 0 }  },
+  { "LeftForeArm",  9,  { 0.4f, 1.45f, 0 }   },
+  { "LeftHand",     10, { 0.65f, 1.45f, 0 }  },
+  { "RightArm",     1,  { -0.15f, 1.45f, 0 } },
+  { "RightForeArm", 12, { -0.4f, 1.45f, 0 }  },
+  { "RightHand",    13, { -0.65f, 1.45f, 0 } },
+};
+constexpr int kHumanoidJoints = int(std::size(kHumanoid));
+
+std::vector<uint8_t> humanoidGlb()
+{
+  // Nodes: 0 Armature, 1..15 joints, 16 skinned mesh.
+  std::vector<uint8_t> data;
+  Vec3 lo{ 1e9f, 1e9f, 1e9f }, hi{ -1e9f, -1e9f, -1e9f };
+  const float s = 0.04f;
+  for (const auto& joint : kHumanoid) {
+    const Vec3 p = joint.world;
+    for (const Vec3 v : { Vec3{ p.x - s, p.y - s, p.z },
+                          Vec3{ p.x + s, p.y - s, p.z },
+                          Vec3{ p.x, p.y + s, p.z } }) {
+      floats(data, { v.x, v.y, v.z });
+      lo = { std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z) };
+      hi = { std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z) };
+    }
+  }
+  const std::size_t positions = data.size();
+  for (int j = 0; j < kHumanoidJoints; ++j)
+    for (int k = 0; k < 3; ++k) {
+      data.push_back(uint8_t(j));
+      data.push_back(0);
+      data.push_back(0);
+      data.push_back(0);
+    }
+  const std::size_t joints = data.size() - positions;
+  for (int i = 0; i < kHumanoidJoints * 3; ++i)
+    floats(data, { 1, 0, 0, 0 });
+  const std::size_t weights = data.size() - positions - joints;
+  for (const auto& joint : kHumanoid) {
+    const Vec3 p = joint.world;
+    floats(data, { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -p.x, -p.y, -p.z, 1 });
+  }
+  const std::size_t binds = data.size() - positions - joints - weights;
+  const std::size_t total = data.size(); // Read before glb() takes `data`.
+
+  const auto num = [](float v) { return std::to_string(v); };
+  std::string nodes = R"({"name":"Armature","children":[)";
+  for (int j = 0; j < kHumanoidJoints; ++j)
+    if (kHumanoid[j].parent < 0)
+      nodes += std::to_string(j + 1) + ",";
+  nodes.back() = ']';
+  nodes += "}";
+  std::string jointList;
+  for (int j = 0; j < kHumanoidJoints; ++j) {
+    const auto& joint = kHumanoid[j];
+    const Vec3 parent = joint.parent >= 0 ? kHumanoid[joint.parent].world : Vec3{};
+    std::string children;
+    for (int c = 0; c < kHumanoidJoints; ++c)
+      if (kHumanoid[c].parent == j)
+        children += (children.empty() ? "" : ",") + std::to_string(c + 1);
+    nodes += std::string(R"(,{"name":")") + joint.name + R"(","translation":[)" +
+             num(joint.world.x - parent.x) + "," + num(joint.world.y - parent.y) + "," +
+             num(joint.world.z - parent.z) + "]" +
+             (children.empty() ? "" : R"(,"children":[)" + children + "]") + "}";
+    jointList += (j ? "," : "") + std::to_string(j + 1);
+  }
+  nodes += R"(,{"name":"Body","mesh":0,"skin":0})";
+  const auto view = [](std::size_t offset, std::size_t length) {
+    return R"({"buffer":0,"byteOffset":)" + std::to_string(offset) + R"(,"byteLength":)" +
+           std::to_string(length) + "}";
+  };
+  const int count = kHumanoidJoints * 3;
+  return glb(
+    R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,16]}],"nodes":[)" + nodes +
+      R"(],"skins":[{"joints":[)" + jointList +
+      R"(],"inverseBindMatrices":3}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]}],
+        "buffers":[{"byteLength":)" +
+      std::to_string(total) + R"(}],"bufferViews":[)" + view(0, positions) + "," +
+      view(positions, joints) + "," + view(positions + joints, weights) + "," +
+      view(positions + joints + weights, binds) + R"(],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":)" +
+      std::to_string(count) + R"(,"type":"VEC3","min":[)" + num(lo.x) + "," + num(lo.y) + "," +
+      num(lo.z) + R"(],"max":[)" + num(hi.x) + "," + num(hi.y) + "," + num(hi.z) + R"(]},
+                     {"bufferView":1,"componentType":5121,"count":)" +
+      std::to_string(count) + R"(,"type":"VEC4"},
+                     {"bufferView":2,"componentType":5126,"count":)" +
+      std::to_string(count) + R"(,"type":"VEC4"},
+                     {"bufferView":3,"componentType":5126,"count":)" +
+      std::to_string(kHumanoidJoints) + R"(,"type":"MAT4"}]})",
+    std::move(data));
+}
+
+// Mixamo-style source in centimetres: the left arm swings down 80 degrees and
+// the hips rise 10 cm over one second at 30 fps.
+SourceMotion waveMotion()
+{
+  SourceMotion motion;
+  motion.fps = 30;
+  motion.frames = 31;
+  for (int j = 0; j < kHumanoidJoints; ++j) {
+    auto& out = motion.joints.emplace_back();
+    out.name = std::string("mixamorig:") + kHumanoid[j].name;
+    const Vec3 p = kHumanoid[j].world;
+    out.restPosition = { p.x * 100, p.y * 100, p.z * 100 };
+    for (int f = 0; f < motion.frames; ++f) {
+      const float t = f / 30.0f;
+      Vec3 pos = out.restPosition;
+      Rotation rot{ 0, 0, 0, 1 };
+      bool leftArm = false;
+      for (int k = j; k >= 0; k = kHumanoid[k].parent)
+        leftArm |= std::strcmp(kHumanoid[k].name, "LeftArm") == 0;
+      if (leftArm) {
+        const float angle = -80 * t * 3.14159265f / 180;
+        rot = { 0, 0, std::sin(angle / 2), std::cos(angle / 2) };
+        const float dx = pos.x - 15, dy = pos.y - 145; // Around the shoulder.
+        pos = { 15 + dx * std::cos(angle) - dy * std::sin(angle),
+                145 + dx * std::sin(angle) + dy * std::cos(angle),
+                pos.z };
+      }
+      pos.y += 10 * t;
+      out.positions.push_back(pos);
+      out.rotations.push_back(rot);
+    }
+  }
+  return motion;
 }
 
 } // namespace
@@ -1506,4 +1671,122 @@ TEST(EasymetricModel, LargeEmbeddedTexturesFitDecodedMemoryBudget)
   model.fit(settings, false);
   const auto rendered = model.render(settings, 0);
   EXPECT_EQ(rendered.rgba.size(), std::size_t(settings.width * settings.height * 4));
+}
+
+TEST(EasymetricModel, HumanoidKeyMatchesMixamoJointNames)
+{
+  EXPECT_EQ(humanoidKey("mixamorig:LeftArm"), "leftarm");
+  EXPECT_EQ(humanoidKey("mixamorig1_LeftArm"), "leftarm");
+  EXPECT_EQ(humanoidKey("Armature|mixamorig:Hips"), "hips");
+  EXPECT_EQ(humanoidKey("LeftForeArm"), "leftforearm");
+  EXPECT_EQ(humanoidKey("Left_Fore_Arm"), "leftforearm");
+}
+
+TEST(EasymetricModel, RetargetedFbxMotionBecomesAClipThatCanBeRemoved)
+{
+  const Model base(humanoidGlb());
+  ASSERT_TRUE(base.clips().empty());
+  EXPECT_TRUE(base.humanoid());
+  RetargetReport report;
+  const auto bytes =
+    addRetargetedClip(base.bytes(), waveMotion(), uniqueClipName(base, "Wave"), &report);
+  EXPECT_EQ(report.matched, kHumanoidJoints);
+  EXPECT_EQ(report.targetJoints, kHumanoidJoints);
+  EXPECT_TRUE(report.unmatched.empty());
+
+  const Model model(bytes);
+  ASSERT_EQ(model.clips().size(), 1u);
+  EXPECT_EQ(model.clips()[0].name, "Wave");
+  EXPECT_EQ(model.clips()[0].animation, 0);
+  EXPECT_EQ(model.clips()[0].duration, 1000);
+  EXPECT_EQ(uniqueClipName(model, "Wave"), "Wave (2)");
+
+  Settings settings;
+  settings.yaw = settings.pitch = 0;
+  settings.groundShadow = false;
+  settings.width = settings.height = 128;
+  model.fit(settings, false);
+  settings.framing *= 1.5f; // Room for the hips to rise.
+  const auto rest = model.render(settings, 0);
+  settings.clip = 0;
+  settings.end = 1000;
+  const auto start = model.render(settings, 0);
+  const auto end = model.render(settings, 999);
+  // Frame 0 is the shared T-pose. By the end the left arm (screen right) hangs
+  // down and the body has risen with the hips (10 cm scaled to 0.1 m).
+  EXPECT_EQ(lastOpaqueX(start), lastOpaqueX(rest));
+  EXPECT_EQ(firstOpaqueY(start), firstOpaqueY(rest));
+  EXPECT_LT(lastOpaqueX(end), lastOpaqueX(rest) - 3);
+  EXPECT_LT(firstOpaqueY(end), firstOpaqueY(rest));
+
+  const Model removed(removeAnimation(model.bytes(), 0));
+  EXPECT_TRUE(removed.clips().empty());
+  EXPECT_THROW(removeAnimation(model.bytes(), 1), ModelIssue);
+
+  SourceMotion stranger = waveMotion();
+  for (auto& joint : stranger.joints)
+    joint.name = "bone_" + joint.name.substr(10);
+  EXPECT_THROW(addRetargetedClip(base.bytes(), stranger, "X"), ModelIssue);
+}
+
+TEST(EasymetricModel, PoseTweaksBendHumanoidRigsValidateAndPersist)
+{
+  EXPECT_FALSE(Model(riggedTriangle()).humanoid());
+  const Model model(addRetargetedClip(Model(humanoidGlb()).bytes(), waveMotion(), "Wave"));
+  ASSERT_TRUE(model.humanoid());
+  Settings settings;
+  settings.yaw = 30;
+  settings.pitch = 10;
+  settings.groundShadow = false;
+  settings.width = settings.height = 96;
+  model.fit(settings, false);
+  settings.framing *= 1.5f;
+
+  // Rest (T-pose): posture, guard and stance bend; arms are already fully out.
+  const auto neutral = model.render(settings, 0);
+  for (float Settings::* field : { &Settings::posture, &Settings::guard, &Settings::stance }) {
+    Settings tweaked = settings;
+    tweaked.*field = 100;
+    model.validate(tweaked);
+    EXPECT_NE(model.render(tweaked, 0).rgba, neutral.rgba);
+  }
+
+  // At the end of the clip the left arm hangs, so Arm Space moves it.
+  settings.clip = 0;
+  settings.end = 1000;
+  const auto pose = model.render(settings, 999);
+  Settings spread = settings;
+  spread.armSpace = 100;
+  EXPECT_NE(model.render(spread, 999).rgba, pose.rgba);
+
+  // Activity scales the rotations around the clip's mean pose (the hips'
+  // travel is kept): at 0 the arm stays at its average angle all clip long.
+  Settings calm = settings;
+  calm.activity = 0;
+  EXPECT_NE(model.render(calm, 999).rgba, pose.rgba);
+  EXPECT_EQ(lastOpaqueX(model.render(calm, 999)), lastOpaqueX(model.render(calm, 0)));
+  calm.activity = 100;
+  EXPECT_EQ(model.render(calm, 999).rgba, pose.rgba);
+
+  Settings bad = settings;
+  bad.posture = 101;
+  EXPECT_THROW(model.validate(bad), ModelIssue);
+  bad = settings;
+  bad.activity = -1;
+  EXPECT_THROW(model.validate(bad), ModelIssue);
+  bad.activity = 201;
+  EXPECT_THROW(model.validate(bad), ModelIssue);
+
+  Settings saved = settings;
+  saved.posture = 25;
+  saved.guard = -40;
+  saved.armSpace = 10;
+  saved.stance = 5;
+  saved.activity = 150;
+  const Settings decoded = decodeSettings(encodeSettings(saved));
+  EXPECT_FLOAT_EQ(decoded.posture, 25);
+  EXPECT_FLOAT_EQ(decoded.guard, -40);
+  EXPECT_FLOAT_EQ(decoded.armSpace, 10);
+  EXPECT_FLOAT_EQ(decoded.stance, 5);
+  EXPECT_FLOAT_EQ(decoded.activity, 150);
 }

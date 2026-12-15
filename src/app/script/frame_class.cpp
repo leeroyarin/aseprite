@@ -10,12 +10,15 @@
 #endif
 
 #include "app/cmd/set_frame_duration.h"
+#include "app/cmd/set_user_data.h"
+#include "app/doc.h"
 #include "app/i18n/strings.h"
 #include "app/script/docobj.h"
 #include "app/script/engine.h"
 #include "app/script/luacpp.h"
 #include "app/tx.h"
 #include "doc/frame.h"
+#include "doc/layer_smart_object.h"
 #include "doc/sprite.h"
 
 namespace app { namespace script {
@@ -105,6 +108,42 @@ int Frame_set_duration(lua_State* L)
   return 1;
 }
 
+// Duration (seconds) the frame plays/exports with: a Smart Object with
+// "Override with source durations" can replace frame.duration.
+int Frame_get_playDuration(lua_State* L)
+{
+  auto obj = get_obj<FrameObj>(L, 1);
+  auto sprite = obj->sprite(L);
+  lua_pushnumber(L, doc::LayerSmartObject::frameDuration(sprite, obj->frame) / 1000.0);
+  return 1;
+}
+
+// True when this frame keeps frame.duration even if a Smart Object
+// overrides durations ("Keep this duration" in Frame Properties).
+int Frame_get_keepSmartObjectDuration(lua_State* L)
+{
+  auto obj = get_obj<FrameObj>(L, 1);
+  auto sprite = obj->sprite(L);
+  lua_pushboolean(L, doc::LayerSmartObject::keepsFrameDuration(sprite, obj->frame));
+  return 1;
+}
+
+int Frame_set_keepSmartObjectDuration(lua_State* L)
+{
+  auto obj = get_obj<FrameObj>(L, 1);
+  auto sprite = obj->sprite(L);
+  doc::UserData data = sprite->userData();
+  doc::LayerSmartObject::setKeepsFrameDuration(data, obj->frame, lua_toboolean(L, 2));
+  // (UserData::operator== ignores properties, so compare the lists.)
+  if (doc::LayerSmartObject::keptDurationFrames(data) !=
+      doc::LayerSmartObject::keptDurationFrames(sprite->userData())) {
+    Tx tx(sprite, Strings::frame_properties_sm_keep());
+    tx(new cmd::SetUserData(sprite, data, static_cast<Doc*>(sprite->document())));
+    tx.commit();
+  }
+  return 0;
+}
+
 const luaL_Reg Frame_methods[] = {
   { "__gc",  Frame_gc },
   { "__eq",  Frame_eq },
@@ -115,6 +154,8 @@ const Property Frame_properties[] = {
   { "sprite",      Frame_get_sprite,      nullptr            },
   { "frameNumber", Frame_get_frameNumber, nullptr            },
   { "duration",    Frame_get_duration,    Frame_set_duration },
+  { "playDuration", Frame_get_playDuration, nullptr },
+  { "keepSmartObjectDuration", Frame_get_keepSmartObjectDuration, Frame_set_keepSmartObjectDuration },
   { "previous",    Frame_get_previous,    nullptr            },
   { "next",        Frame_get_next,        nullptr            },
   { nullptr,       nullptr,               nullptr            }

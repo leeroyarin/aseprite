@@ -1,4 +1,4 @@
-local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments\Violine.aseprite]])
+local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Violin\Violine.aseprite]])
 if not spr then return end
 for i, l in ipairs(spr.layers) do
     print(string.format("Layer %d: '%s' isVisible=%s", i, l.name, tostring(l.isVisible)))

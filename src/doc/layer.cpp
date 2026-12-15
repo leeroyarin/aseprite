@@ -365,7 +365,12 @@ void Layer::moveCel(Cel* cel, frame_t frame)
   removeCel(cel);
   cel->setFrame(frame);
   cel->incrementVersion(); // TODO this should be in app::cmd module
-  addCel(cel);
+  // Non-virtual on purpose: reordering frames (DocApi::moveFrameLayer,
+  // swapCel) moves cels one by one, so two cels can share a frame for
+  // a moment. An override that replaces the cel already on that frame
+  // (LayerSmartObject::addCel) would delete a cel that is still being
+  // moved (crash on Reverse Frames over a Smart Object).
+  Layer::addCel(cel);
 }
 
 void Layer::displaceFrames(frame_t fromThis, frame_t delta)

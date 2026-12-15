@@ -17,10 +17,16 @@
 #include "app/doc_api.h"
 #include "app/i18n/strings.h"
 #include "app/pref/preferences.h"
+#include "app/cmd/set_user_data.h"
 #include "app/tx.h"
 #include "base/convert_to.h"
+#include "doc/layer_smart_object.h"
 #include "doc/sprite.h"
 #include "ui/ui.h"
+
+#include <algorithm>
+#include <climits>
+#include <vector>
 
 #include "frame_properties.xml.h"
 
@@ -114,9 +120,82 @@ void FramePropertiesCommand::onExecute(Context* context)
 
   window.frlen()->setTextf("%d", sprite->frameDuration(selFrames.firstFrame()));
 
+  // Smart Object timing: which Smart Object (if any) decides each
+  // selected frame's duration, and whether the frame keeps its own.
+  struct FrameTiming {
+    frame_t frame;
+    const doc::LayerSmartObject* source;
+    int sourceMsecs;
+    bool keep;
+  };
+  std::vector<FrameTiming> timings;
+  bool allKeep = true, anyKeep = false;
+  int minSrc = INT_MAX, maxSrc = 0, sourced = 0;
+  const doc::LayerSmartObject* firstSource = nullptr;
+  bool sameSource = true;
+  for (frame_t frame : selFrames) {
+    int msecs = 0;
+    const auto* source = doc::LayerSmartObject::frameDurationSource(sprite, frame, &msecs);
+    const bool keep = doc::LayerSmartObject::keepsFrameDuration(sprite, frame);
+    timings.push_back({ frame, source, msecs, keep });
+    allKeep &= keep;
+    anyKeep |= keep;
+    if (source) {
+      ++sourced;
+      minSrc = std::min(minSrc, msecs);
+      maxSrc = std::max(maxSrc, msecs);
+      if (!firstSource)
+        firstSource = source;
+      else if (firstSource != source)
+        sameSource = false;
+    }
+  }
+
+  const bool showSmart = (sourced > 0 || anyKeep);
+  window.smTimingLabel()->setVisible(showSmart);
+  window.smTiming()->setVisible(showSmart);
+  window.smKeepSpace()->setVisible(showSmart);
+  window.smKeep()->setVisible(showSmart);
+  if (sourced == 0)
+    window.smTiming()->setText(Strings::frame_properties_sm_timing_none());
+  else if (minSrc == maxSrc && sameSource)
+    window.smTiming()->setText(Strings::frame_properties_sm_timing_from(minSrc, firstSource->name()));
+  else
+    window.smTiming()->setText(Strings::frame_properties_sm_timing_varies(minSrc, maxSrc));
+  window.smKeep()->setSelected(allKeep);
+
+  // "Plays for": what the selected frames will play/export with, given
+  // the duration field and the checkbox (updated while editing).
+  auto updatePlaysFor = [&] {
+    const int newMsecs = std::clamp(window.frlen()->textInt(), 1, 65535);
+    const bool keepTouched = (window.smKeep()->isSelected() != allKeep);
+    int lo = INT_MAX, hi = 0, total = 0;
+    for (const auto& t : timings) {
+      const bool keep = (keepTouched ? window.smKeep()->isSelected() : t.keep);
+      const int msecs = (t.source && !keep ? t.sourceMsecs : newMsecs);
+      lo = std::min(lo, msecs);
+      hi = std::max(hi, msecs);
+      total += msecs;
+    }
+    if (timings.size() == 1)
+      window.playsFor()->setText(Strings::frame_properties_plays_for_one(lo));
+    else if (lo == hi)
+      window.playsFor()->setText(Strings::frame_properties_plays_for_each(lo));
+    else
+      window.playsFor()->setText(Strings::frame_properties_plays_for_range(lo, hi, total));
+    window.layout();
+  };
+  window.frlen()->Change.connect(updatePlaysFor);
+  window.smKeep()->Click.connect(updatePlaysFor);
+  updatePlaysFor();
+  window.remapWindow();
+  window.centerWindow();
+
   window.openWindowInForeground();
   if (window.closer() == window.ok()) {
     int newMsecs = window.frlen()->textInt();
+    const bool keep = window.smKeep()->isSelected();
+    const bool keepTouched = (keep != allKeep);
 
     ContextWriter writer(reader);
     Tx tx(writer, "Frame Duration");
@@ -124,6 +203,18 @@ void FramePropertiesCommand::onExecute(Context* context)
 
     for (frame_t frame : selFrames)
       api.setFrameDuration(writer.sprite(), frame, newMsecs);
+
+    // Set/clear "keep this duration" on every selected frame, only if
+    // the checkbox was changed (a mixed selection is left as it is).
+    if (keepTouched) {
+      doc::UserData data = writer.sprite()->userData();
+      for (frame_t frame : selFrames)
+        doc::LayerSmartObject::setKeepsFrameDuration(data, frame, keep);
+      // (UserData::operator== ignores properties, so compare the lists.)
+      if (doc::LayerSmartObject::keptDurationFrames(data) !=
+          doc::LayerSmartObject::keptDurationFrames(writer.sprite()->userData()))
+        tx(new cmd::SetUserData(writer.sprite(), data, writer.document()));
+    }
 
     tx.commit();
   }

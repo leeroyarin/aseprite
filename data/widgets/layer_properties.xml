@@ -40,6 +40,9 @@
       </hbox>
       <label id="sm_states_help" text="@.sm_states_help" visible="false" cell_hspan="3" />
 
+      <label id="sm_timing_label" text="@.sm_timing" visible="false" />
+      <check id="sm_override_durations" text="@.sm_override_durations" tooltip="@.sm_override_durations_tooltip" visible="false" cell_hspan="2" />
+
       <label id="sm_actions_label" text="" visible="false" />
       <hbox id="sm_actions_box" visible="false" cell_hspan="2">
         <check id="sm_flip_h" text="@.sm_flip_h" />

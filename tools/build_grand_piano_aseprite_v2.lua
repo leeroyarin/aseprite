@@ -1,5 +1,5 @@
 -- 16-frame / 4-layer Grand Piano rarity master (Reference Base, Palette Swap, Unique Details, VFX / Glow)
-local outAseprite = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Music Store/Export/Instruments/Grand Piano.aseprite"
+local outAseprite = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Instruments/Grand Piano/Grand Piano.aseprite"
 local layerDir = "C:/Users/leero/AppData/Local/Temp/claude/2975b516535c99c5/122b1d71-7e79-49b0-8cf3-6753e169f3b9/scratchpad/layers/"
 
 local spr = Sprite(108, 80, ColorMode.RGB)

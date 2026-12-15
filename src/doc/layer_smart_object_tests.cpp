@@ -742,6 +742,199 @@ TEST(LayerSmartObject, ReloadSourceDoesNotResurrectClearedCels)
   }
 }
 
+TEST(LayerSmartObject, OverrideFrameDurationsUsesTopmostVisibleSource)
+{
+  auto srcDoc = std::make_unique<Document>();
+  Sprite* srcSpr = new Sprite(ImageSpec(ColorMode::RGB, 4, 4), 256);
+  srcSpr->setTotalFrames(frame_t(3));
+  srcSpr->setFrameDuration(frame_t(0), 50);
+  srcSpr->setFrameDuration(frame_t(1), 120);
+  srcSpr->setFrameDuration(frame_t(2), 200);
+  srcDoc->sprites().add(srcSpr);
+  auto* srcLayer = new LayerImage(srcSpr);
+  srcSpr->root()->addLayer(srcLayer);
+  for (frame_t f = 0; f < 3; ++f) {
+    ImageRef img(Image::create(IMAGE_RGB, 4, 4));
+    clear_image(img.get(), rgba(255, 0, 0, 255));
+    srcLayer->addCel(new Cel(f, img));
+  }
+
+  auto hostDoc = std::make_unique<Document>();
+  Sprite* hostSpr = new Sprite(ImageSpec(ColorMode::RGB, 16, 16), 256);
+  hostSpr->setTotalFrames(frame_t(4));
+  for (frame_t f = 0; f < 4; ++f)
+    hostSpr->setFrameDuration(f, 100);
+  hostDoc->sprites().add(hostSpr);
+
+  auto makeSmart = [&]() {
+    auto* smart = new LayerSmartObject(hostSpr, "");
+    hostSpr->root()->addLayer(smart); // Added on top
+    smart->setLinkedDoc(srcDoc.get());
+    smart->setSourceSize(gfx::Size(4, 4));
+    smart->syncPropertiesToUserData();
+    smart->syncFrames(hostSpr->totalFrames());
+    return smart;
+  };
+  LayerSmartObject* lower = makeSmart();
+  LayerSmartObject* upper = makeSmart();
+  upper->setTimelineMapping(TimelineMapping::Fixed); // Always source frame 0 (50 ms)
+
+  auto durations = [&]() {
+    std::vector<int> v;
+    for (frame_t f = 0; f < hostSpr->totalFrames(); ++f)
+      v.push_back(LayerSmartObject::frameDuration(hostSpr, f));
+    return v;
+  };
+  auto sourceDurations = [&](const LayerSmartObject* sm) {
+    std::vector<int> v;
+    for (frame_t f = 0; f < hostSpr->totalFrames(); ++f)
+      v.push_back(srcSpr->frameDuration(sm->mapTimelineFrame(f)));
+    return v;
+  };
+
+  // Off by default: the host's own durations.
+  EXPECT_FALSE(lower->overrideFrameDurations());
+  EXPECT_EQ(std::vector<int>({ 100, 100, 100, 100 }), durations());
+
+  // Only the lower one overrides: its source timing (Loop mapping).
+  lower->setOverrideFrameDurations(true);
+  EXPECT_EQ(sourceDurations(lower), durations());
+  EXPECT_EQ(120, LayerSmartObject::frameDuration(hostSpr, frame_t(1)));
+  // The stored host durations are unchanged.
+  EXPECT_EQ(100, hostSpr->frameDuration(frame_t(1)));
+
+  // Both override: the topmost decides.
+  upper->setOverrideFrameDurations(true);
+  EXPECT_EQ(std::vector<int>({ 50, 50, 50, 50 }), durations());
+
+  // A hidden Smart Object does not decide.
+  upper->setVisible(false);
+  EXPECT_EQ(sourceDurations(lower), durations());
+
+  // Nor does one without a cel in that frame.
+  Cel* c1 = lower->cel(frame_t(1));
+  ASSERT_NE(nullptr, c1);
+  lower->removeCel(c1);
+  delete c1;
+  EXPECT_EQ(100, LayerSmartObject::frameDuration(hostSpr, frame_t(1)));
+
+  // Persisted in user data, read back by setUserData(), and cloned.
+  EXPECT_TRUE(std::get<bool>(lower->userData().properties("smart_object")["override_durations"]));
+  UserData data = lower->userData();
+  data.properties("smart_object")["override_durations"] = false;
+  lower->setUserData(data);
+  EXPECT_FALSE(lower->overrideFrameDurations());
+  data.properties("smart_object")["override_durations"] = true;
+  lower->setUserData(data);
+  EXPECT_TRUE(lower->overrideFrameDurations());
+  std::unique_ptr<LayerSmartObject> copy(lower->clone(hostSpr));
+  EXPECT_TRUE(copy->overrideFrameDurations());
+}
+
+TEST(LayerSmartObject, KeptFramesUseHostDurationAndFollowFrames)
+{
+  auto srcDoc = std::make_unique<Document>();
+  Sprite* srcSpr = new Sprite(ImageSpec(ColorMode::RGB, 4, 4), 256);
+  srcSpr->setTotalFrames(frame_t(1));
+  srcSpr->setFrameDuration(frame_t(0), 300);
+  srcDoc->sprites().add(srcSpr);
+  auto* srcLayer = new LayerImage(srcSpr);
+  srcSpr->root()->addLayer(srcLayer);
+  ImageRef img(Image::create(IMAGE_RGB, 4, 4));
+  clear_image(img.get(), rgba(255, 0, 0, 255));
+  srcLayer->addCel(new Cel(frame_t(0), img));
+
+  auto hostDoc = std::make_unique<Document>();
+  Sprite* hostSpr = new Sprite(ImageSpec(ColorMode::RGB, 16, 16), 256);
+  hostSpr->setTotalFrames(frame_t(4));
+  for (frame_t f = 0; f < 4; ++f)
+    hostSpr->setFrameDuration(f, 10 * (f + 1)); // 10, 20, 30, 40
+  hostDoc->sprites().add(hostSpr);
+
+  auto* smart = new LayerSmartObject(hostSpr, "");
+  hostSpr->root()->addLayer(smart);
+  smart->setLinkedDoc(srcDoc.get());
+  smart->setSourceSize(gfx::Size(4, 4));
+  smart->syncPropertiesToUserData();
+  smart->syncFrames(hostSpr->totalFrames());
+  smart->setOverrideFrameDurations(true);
+
+  auto durations = [&]() {
+    std::vector<int> v;
+    for (frame_t f = 0; f < hostSpr->totalFrames(); ++f)
+      v.push_back(LayerSmartObject::frameDuration(hostSpr, f));
+    return v;
+  };
+  EXPECT_EQ(std::vector<int>({ 300, 300, 300, 300 }), durations());
+
+  // Frame 2 keeps its own 30 ms.
+  LayerSmartObject::setKeepsFrameDuration(hostSpr->userData(), frame_t(2), true);
+  EXPECT_TRUE(LayerSmartObject::keepsFrameDuration(hostSpr, frame_t(2)));
+  EXPECT_EQ(std::vector<int>({ 300, 300, 30, 300 }), durations());
+  int src = 0;
+  EXPECT_EQ(smart, LayerSmartObject::frameDurationSource(hostSpr, frame_t(2), &src));
+  EXPECT_EQ(300, src);
+
+  // Inserting a frame before it shifts the flag with the frame.
+  hostSpr->addFrame(frame_t(0));
+  EXPECT_FALSE(LayerSmartObject::keepsFrameDuration(hostSpr, frame_t(2)));
+  EXPECT_TRUE(LayerSmartObject::keepsFrameDuration(hostSpr, frame_t(3)));
+
+  // Removing a frame before it shifts it back.
+  hostSpr->removeFrame(frame_t(0));
+  EXPECT_TRUE(LayerSmartObject::keepsFrameDuration(hostSpr, frame_t(2)));
+
+  // Removing the kept frame removes its flag.
+  hostSpr->removeFrame(frame_t(2));
+  EXPECT_TRUE(LayerSmartObject::keptDurationFrames(hostSpr->userData()).empty());
+
+  // Clearing the flag cleans up the user data key.
+  LayerSmartObject::setKeepsFrameDuration(hostSpr->userData(), frame_t(1), true);
+  LayerSmartObject::setKeepsFrameDuration(hostSpr->userData(), frame_t(1), false);
+  EXPECT_TRUE(LayerSmartObject::keptDurationFrames(hostSpr->userData()).empty());
+}
+
+// Reordering frames moves cels one by one, so a moved cel can land on a
+// frame whose cel has not moved yet. moveCel() must not delete that cel
+// (Reverse Frames over a Smart Object used to crash).
+TEST(LayerSmartObject, MoveCelOntoOccupiedFrameKeepsBothCels)
+{
+  auto srcDoc = std::make_unique<Document>();
+  Sprite* srcSpr = new Sprite(ImageSpec(ColorMode::RGB, 4, 4), 256);
+  srcSpr->setTotalFrames(frame_t(1));
+  srcDoc->sprites().add(srcSpr);
+  auto* srcLayer = new LayerImage(srcSpr);
+  srcSpr->root()->addLayer(srcLayer);
+  ImageRef img(Image::create(IMAGE_RGB, 4, 4));
+  clear_image(img.get(), rgba(255, 0, 0, 255));
+  srcLayer->addCel(new Cel(frame_t(0), img));
+
+  auto hostDoc = std::make_unique<Document>();
+  Sprite* hostSpr = new Sprite(ImageSpec(ColorMode::RGB, 16, 16), 256);
+  hostSpr->setTotalFrames(frame_t(3));
+  hostDoc->sprites().add(hostSpr);
+
+  auto* smart = new LayerSmartObject(hostSpr, "");
+  hostSpr->root()->addLayer(smart);
+  smart->setLinkedDoc(srcDoc.get());
+  smart->setSourceSize(gfx::Size(4, 4));
+  smart->syncPropertiesToUserData();
+  smart->syncFrames(hostSpr->totalFrames());
+  ASSERT_EQ(3, smart->getCelsCount());
+
+  // Swap frames 0 and 1 the way DocApi::swapCel does.
+  Cel* cel0 = smart->cel(frame_t(0));
+  Cel* cel1 = smart->cel(frame_t(1));
+  ASSERT_TRUE(cel0 && cel1 && cel0 != cel1);
+  smart->moveCel(cel0, frame_t(1));
+  EXPECT_EQ(3, smart->getCelsCount());
+  EXPECT_EQ(smart, cel1->layer());
+  smart->moveCel(cel1, frame_t(0));
+  EXPECT_EQ(cel1, smart->cel(frame_t(0)));
+  EXPECT_EQ(cel0, smart->cel(frame_t(1)));
+  EXPECT_EQ(3, smart->getCelsCount());
+}
+
 int main(int argc, char** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);

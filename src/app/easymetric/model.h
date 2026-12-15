@@ -76,11 +76,21 @@ struct Settings {
   bool holdPositionX = false, holdPositionY = false, holdPositionZ = false;
   bool fitSequenceOnBake = true;
   std::vector<MotionKey> position, rotation, scale;
+  // Pose tweaks layered over the active clip (2026-12-08), in percent.
+  // Posture leans the spine, Guard raises the arms forward, Arm Space and
+  // Stance spread arms and legs; these need a humanoid rig. Activity scales
+  // every animated rotation around the clip's average pose (100 = as made).
+  float posture = 0, guard = 0, armSpace = 0, stance = 0;
+  float activity = 100;
 };
+
+constexpr float kMaxTweak = 100;
+constexpr float kMaxActivity = 200;
 
 struct Clip {
   std::string name;
-  int duration = 0; // Milliseconds.
+  int duration = 0;   // Milliseconds.
+  int animation = -1; // Index of the glTF animation.
 };
 
 struct Sample {
@@ -121,6 +131,9 @@ public:
   const std::vector<uint8_t>& bytes() const;
   const std::vector<Clip>& clips() const;
   const std::vector<std::string>& warnings() const;
+  // True when the skeleton has the joints the pose tweaks bend (Hips, Spine,
+  // arms and legs, Mixamo names with or without a "mixamorig:" prefix).
+  bool humanoid() const;
   void validate(const Settings& settings) const;
   void fit(Settings& settings, bool sequence, const Canceled& canceled = {}) const;
   bool fitIfClipped(Settings& settings, const Canceled& canceled = {}) const;

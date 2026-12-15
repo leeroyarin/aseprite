@@ -187,6 +187,7 @@ LayerSmartObject* LayerSmartObject::clone(Sprite* sprite) const
   cloned->m_pivot = m_pivot;
   cloned->m_timelineMapping = m_timelineMapping;
   cloned->m_animationStates = m_animationStates;
+  cloned->m_overrideFrameDurations = m_overrideFrameDurations;
   cloned->m_sourceSize = m_sourceSize;
   cloned->m_lastModifiedTime = m_lastModifiedTime;
   cloned->m_linkedDoc = m_linkedDoc;
@@ -490,6 +491,147 @@ void LayerSmartObject::setTimelineMapping(TimelineMapping mode)
       renderAllCels();
     }
   }
+}
+
+void LayerSmartObject::setOverrideFrameDurations(bool state)
+{
+  m_overrideFrameDurations = state;
+  userData().properties("smart_object")["override_durations"] = state;
+}
+
+// static
+const LayerSmartObject* LayerSmartObject::frameDurationSource(const Sprite* sprite,
+                                                              frame_t frame,
+                                                              int* sourceDuration)
+{
+  if (!sprite)
+    return nullptr;
+
+  const LayerList layers = sprite->allLayers(); // Bottom to top
+  for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
+    const Layer* layer = *it;
+    if (!layer->isSmartObject() || !layer->isVisibleHierarchy() || !layer->cel(frame))
+      continue;
+
+    const auto* smart = static_cast<const LayerSmartObject*>(layer);
+    if (!smart->overrideFrameDurations())
+      continue;
+
+    // A missing/broken source cannot give a duration: try the next one.
+    const Document* source = smart->linkedDoc();
+    if (!source || !source->sprite())
+      continue;
+
+    const frame_t linkedFrame = smart->mapTimelineFrame(frame);
+    if (linkedFrame < 0 || linkedFrame >= source->sprite()->totalFrames())
+      continue;
+
+    if (sourceDuration)
+      *sourceDuration = source->sprite()->frameDuration(linkedFrame);
+    return smart;
+  }
+  return nullptr;
+}
+
+// static
+int LayerSmartObject::frameDuration(const Sprite* sprite, frame_t frame)
+{
+  if (!sprite)
+    return 0;
+  int duration = sprite->frameDuration(frame);
+  if (!keepsFrameDuration(sprite, frame))
+    frameDurationSource(sprite, frame, &duration);
+  return duration;
+}
+
+namespace {
+const char* kKeepDurationsKey = "keep_durations";
+}
+
+// static
+std::vector<frame_t> LayerSmartObject::keptDurationFrames(const UserData& spriteData)
+{
+  std::vector<frame_t> frames;
+  const auto& maps = spriteData.propertiesMaps();
+  const auto map = maps.find("smart_object");
+  if (map == maps.end())
+    return frames;
+  const auto prop = map->second.find(kKeepDurationsKey);
+  if (prop == map->second.end())
+    return frames;
+  const auto* values = std::get_if<UserData::Vector>(&prop->second);
+  if (!values)
+    return frames;
+  for (const auto& value : *values) {
+    if (const auto* v = std::get_if<int32_t>(&value))
+      frames.push_back(frame_t(*v));
+    else if (const auto* v = std::get_if<int64_t>(&value))
+      frames.push_back(frame_t(*v));
+    else if (const auto* v = std::get_if<double>(&value))
+      frames.push_back(frame_t(*v));
+  }
+  return frames;
+}
+
+// static
+void LayerSmartObject::setKeptDurationFrames(UserData& spriteData, std::vector<frame_t> frames)
+{
+  std::sort(frames.begin(), frames.end());
+  frames.erase(std::unique(frames.begin(), frames.end()), frames.end());
+  frames.erase(std::remove_if(frames.begin(), frames.end(), [](frame_t f) { return f < 0; }),
+               frames.end());
+
+  auto& props = spriteData.properties("smart_object");
+  if (frames.empty()) {
+    props.erase(kKeepDurationsKey);
+    if (props.empty())
+      spriteData.propertiesMaps().erase("smart_object");
+    return;
+  }
+  UserData::Vector values;
+  for (const frame_t f : frames)
+    values.push_back(int32_t(f));
+  props[kKeepDurationsKey] = values;
+}
+
+// static
+void LayerSmartObject::setKeepsFrameDuration(UserData& spriteData, frame_t frame, bool state)
+{
+  auto frames = keptDurationFrames(spriteData);
+  const auto it = std::find(frames.begin(), frames.end(), frame);
+  if (state == (it != frames.end()))
+    return;
+  if (state)
+    frames.push_back(frame);
+  else
+    frames.erase(it);
+  setKeptDurationFrames(spriteData, frames);
+}
+
+// static
+bool LayerSmartObject::keepsFrameDuration(const Sprite* sprite, frame_t frame)
+{
+  if (!sprite)
+    return false;
+  const auto frames = keptDurationFrames(sprite->userData());
+  return std::find(frames.begin(), frames.end(), frame) != frames.end();
+}
+
+// static
+void LayerSmartObject::shiftKeptDurationFrames(Sprite* sprite, frame_t fromFrame, int delta)
+{
+  if (!sprite)
+    return;
+  auto frames = keptDurationFrames(sprite->userData());
+  if (frames.empty())
+    return;
+  std::vector<frame_t> shifted;
+  for (const frame_t f : frames) {
+    if (delta < 0 && f >= fromFrame && f < fromFrame - delta)
+      continue; // The removed frame takes its flag with it
+    shifted.push_back(f >= fromFrame ? f + delta : f);
+  }
+  setKeptDurationFrames(sprite->userData(), shifted);
 }
 
 frame_t LayerSmartObject::linkedFrameCount() const
@@ -1063,6 +1205,7 @@ void LayerSmartObject::syncPropertiesToUserData()
     modeStr = "Fixed";
   props["timeline_mapping"] = std::string(modeStr);
   props["animation_states"] = m_animationStates;
+  props["override_durations"] = m_overrideFrameDurations;
   props["src_w"] = int32_t(m_sourceSize.w);
   props["src_h"] = int32_t(m_sourceSize.h);
   props["last_modified"] = int64_t(m_lastModifiedTime);
@@ -1141,6 +1284,7 @@ void LayerSmartObject::readPropertiesFromUserData()
   m_flipV = get_bool("flip_v", m_flipV);
   m_pivot.x = get_double("pivot_x", m_pivot.x);
   m_pivot.y = get_double("pivot_y", m_pivot.y);
+  m_overrideFrameDurations = get_bool("override_durations", false);
   m_sourceSize.w = get_int("src_w", m_sourceSize.w);
   m_sourceSize.h = get_int("src_h", m_sourceSize.h);
 

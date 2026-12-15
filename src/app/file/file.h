@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 // Flags for FileOp::createLoadDocumentOperation()
 #define FILE_LOAD_SEQUENCE_NONE          0x00000001
@@ -184,6 +185,12 @@ public:
 
   const FileOpROI& roi() const { return m_roi; }
 
+  // Duration (ms) to write for a frame when saving: the host frame
+  // duration, or the one a Smart Object with "Override frame
+  // durations" gives it (doc::LayerSmartObject::frameDuration()).
+  // Snapshot taken on the UI thread when the save operation is created.
+  int frameDuration(doc::frame_t frame) const;
+
   // Creates a new document with the given sprite.
   void createDocument(Sprite* spr);
   void operate(IFileOpProgress* progress = nullptr);
@@ -293,6 +300,7 @@ private:
   std::string m_dataFilename; // File-name for a special XML .aseprite-data where extra sprite data
                               // can be stored
   FileOpROI m_roi;
+  std::vector<int> m_frameDurations; // See frameDuration()
 
   // Shared fields between threads.
   mutable std::mutex m_mutex; // Mutex to access to the next two fields.

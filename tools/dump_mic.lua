@@ -1,4 +1,4 @@
-local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments\Mic.aseprite]])
+local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Mic\Mic.aseprite]])
 if not spr then return end
 print("Dimensions: " .. spr.width .. "x" .. spr.height)
 print("Frames: " .. #spr.frames)

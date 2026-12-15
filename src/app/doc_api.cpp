@@ -39,6 +39,7 @@
 #include "app/cmd/set_sprite_size.h"
 #include "app/cmd/set_tag_range.h"
 #include "app/cmd/set_total_frames.h"
+#include "app/cmd/set_user_data.h"
 #include "app/cmd/set_transparent_color.h"
 #include "app/color_target.h"
 #include "app/color_utils.h"
@@ -55,6 +56,7 @@
 #include "doc/algorithm/shrink_bounds.h"
 #include "doc/cel.h"
 #include "doc/layer.h"
+#include "doc/layer_smart_object.h"
 #include "doc/layer_tilemap.h"
 #include "doc/mask.h"
 #include "doc/palette.h"
@@ -408,6 +410,28 @@ void DocApi::moveFrame(Sprite* sprite,
   if (frame >= 0 && frame <= sprite->lastFrame() && beforeFrame >= 0 &&
       beforeFrame <= sprite->lastFrame() + 1 &&
       ((frame != beforeFrame) || (!sprite->tags().empty() && tagsHandling != kDontAdjustTags))) {
+    // Smart Object "keep duration" flags move with their frames, like
+    // the frame-lengths below.
+    {
+      const auto kept = LayerSmartObject::keptDurationFrames(sprite->userData());
+      if (!kept.empty()) {
+        std::vector<frame_t> moved;
+        for (frame_t f : kept) {
+          if (f == frame)
+            f = (frame < beforeFrame ? beforeFrame - 1 : beforeFrame);
+          else if (frame < beforeFrame && f > frame && f < beforeFrame)
+            --f;
+          else if (beforeFrame < frame && f >= beforeFrame && f < frame)
+            ++f;
+          moved.push_back(f);
+        }
+        UserData data = sprite->userData();
+        LayerSmartObject::setKeptDurationFrames(data, moved);
+        if (LayerSmartObject::keptDurationFrames(data) != kept)
+          m_transaction.execute(new cmd::SetUserData(sprite, data, m_document));
+      }
+    }
+
     // Change the frame-lengths.
     int frlen_aux = sprite->frameDuration(frame);
 

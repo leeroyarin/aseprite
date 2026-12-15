@@ -1,4 +1,4 @@
-local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments\Mic.aseprite]])
+local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Mic\Mic.aseprite]])
 if not spr then
     print("FAILED TO OPEN Mic.aseprite")
     return

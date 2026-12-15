@@ -1,3 +1,232 @@
+## 2026-12-15 — Pen-first touch input: fingers don't draw, 2-finger tap = Undo, 3-finger tap = Redo (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin's request: on a touch screen, once a pen is detected, only the pen draws. A two-finger tap undoes and a three-finger tap redoes. The pen should be identified first, up front. The contract is in PLAN.md ("Pen-first touch input").
+
+**Code** (laf untouched; it's an upstream submodule):
+- `src/ui/touch_tap_detector.h`: header-only, platform-independent tap classifier.
+  - A tap is ≤ 350 ms with ≤ 12 DIP drift per finger. The result is the peak simultaneous finger count.
+  - Pen down, or less than 300 ms after a pen lift, spoils a gesture (palm rejection).
+  - Tests: `src/ui/touch_tap_detector_tests.cpp`.
+- `src/app/ui/touch_input.{h,cpp}`: `TouchInput`, created in `App::run()` for the GUI session.
+  - Native part (Windows): `SetWindowSubclass` on the main HWND. It only observes `WM_POINTER*` (laf still gets everything) and counts PT_TOUCH contacts into the detector.
+  - The user32 pointer API is loaded dynamically.
+  - Pen detection:
+    - at startup from `GetPointerDevices`, re-checked on `WM_POINTERDEVICECHANGE`;
+    - on the first PT_PEN message;
+    - on the first ui `MouseMessage` with `PointerType::Pen/Eraser` (covers Wintab).
+    - The result is saved in `touch.pen_detected`.
+  - App part: a hidden `ui::Manager` message filter. In pen mode it drops Touch-pointer down/up/double-click messages aimed at an `Editor`, so one-finger drags, taps and long presses never reach the canvas. Pan and pinch still work, and fingers still press buttons.
+  - For 400 ms after a recognized tap it drops **all** Touch clicks. The OS gesture engine turns the same fingers into a right-click; laf's `INTERACTION_ID_SECONDARY_TAP` → RightButton.
+  - Undo/Redo run via `execute_from_ui_thread` with param `gesture=two_finger_tap|three_finger_tap` (visible in recordings). They are skipped while the mouse is captured or a modal window is open.
+  - `TouchInput::applyPreferences()` turns laf's "one finger as mouse" off in pen mode. It replaces the two direct `setInterpretOneFingerGestureAsMouseMovement` calls in `app.cpp` and `cmd_options.cpp`, and re-runs on `touch.*` / `experimental.one_finger_as_mouse_movement` changes.
+- Tap gestures work only in pen mode. Without a pen nothing changes: laf's one finger becomes the mouse after 50 ms, so the first finger of a two-finger tap would already have painted a dot.
+- Prefs (`data/pref.xml` section `touch`): `pen_mode_when_detected` (true), `pen_mode_always` (false), `pen_detected`, `two_finger_tap_undo` (true), `three_finger_tap_redo` (true).
+- UI: Preferences > Tablet > "Pen and Touch" checkboxes (`options.xml`, `[options] touch_*` strings). A one-time status-bar tip appears when a pen is first detected (`[touch_input] pen_detected`).
+- UI test server: mouse ops accept `"pointer": "touch"|"pen"|"eraser"`, and a new `"touch_tap", fingers` op calls `TouchInput::simulateTap()`. `uitest.py` `click()`/`drag()` take `pointer=`.
+
+**Tests:**
+- `touch_tap_detector_tests` **8/8** (scratch tree; target `touch_tap_detector_tests`, links ui-lib).
+- `tests/ui/touch_pen_mode_test.py` **18/18**, app side, safe on a used desktop.
+- Options checkboxes verified, and the OK button saves.
+- `tests/ui/touch_pen_os_injection_test.py` + `tools/ui-test/pointer_inject.py` are **opt-in** real OS injection (`InjectSyntheticPointerInput`). They refuse to inject when another window covers the target.
+  - Not yet passing: the one run with an uncovered window drew nothing, not even with pen mode off. The desktop then had Windows' full-screen Start open (cause unknown, possibly the injection), so it was not retried.
+  - **The native WM_POINTER path is not verified end to end**: Arin should check it on the real screen and pen.
+- This machine lists a Wacom pen (`GetPointerDevices` type 1), so pen mode turns on at startup here.
+- Regression: first_click 6/6, drawing_askpoint 7/7, playback 6/6, timeline_header_select 9/9, smart_override_durations 23/23, smart_tag_states 6/6, delete_object 8/8, recorder 15/15.
+
+**Installed** 2026-12-15 with `tools\install-aseprite2.ps1` (exe identical to `build/bin`).
+
+## 2026-12-14 (later) — Frame-number drag selects; per-frame "Keep this duration"; Reverse Frames crash over Smart Objects (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+**1. Frame-number header drag only selected 2 frames.** Recording `20261214-122701`: pressing on an already-selected frame number inside the "drag from edges" band (outer ~4 px of a 12 px column plus the top strip, with `timeline.dragAndDropFromEdges` on) started a Move Range. Frame 40 got moved to 49 instead of extending the selection.
+- Fix in `timeline.cpp` `hitTest`: the left-click edge rule skips `PART_HEADER_FRAME`. Plain left presses on frame numbers always select. Frames still move by dragging selection edges in the cel area (Arin's usual way), with Ctrl/Alt (copy), or with a right-drag.
+- A fast double-click on a frame number still opens Frame Properties, on purpose.
+- New `tests/ui/timeline_header_select_test.py`: **9/9** on the new build, 3/9 on the old installed build (each drag moved a frame).
+
+**2. Per-frame "Keep this duration (override the Smart Object)"** in Frame Properties, per Arin. The contract is in PLAN.md ("Per-frame exception").
+- `doc/layer_smart_object.{h,cpp}`: `keptDurationFrames` / `setKeptDurationFrames` / `setKeepsFrameDuration` / `keepsFrameDuration` / `shiftKeptDurationFrames`, and `frameDurationSource()`. `frameDuration()` returns the host duration for kept frames.
+- The flag follows its frame:
+  - `Sprite::addFrame` / `removeFrame` shift it.
+  - `cmd::RemoveFrame` restores it on undo.
+  - `cmd::CopyFrame` copies it.
+  - `DocApi::moveFrame` remaps it.
+- UI: `frame_properties.xml` (sm_timing, sm_keep, plays_for) and `cmd_frame_properties.cpp`. The SetUserData is applied only if the checkbox changed.
+- Lua: `frame.keepSmartObjectDuration` (undoable) and `frame.playDuration` (`script/frame_class.cpp`).
+- `view/timeline_adapter.h` and `standby_state.cpp`: the timeline tooltip, tag/selection totals and status bar show effective durations.
+- **Gotcha:** `doc::UserData::operator==` compares only text and color, **not the property maps**. Any "did the user data change?" guard must compare the values you care about. A `data != userData()` guard silently skipped every flag write until fixed.
+
+**3. Crash: Reverse Frames (and any frame move) with a Smart Object layer.** `LayerSmartObject::addCel` replaces and deletes a cel already on the target frame. `Layer::moveCel` called the virtual `addCel`. `DocApi::moveFrameLayer` and `swapCel` move cels one by one, so a moved cel landed on a frame whose cel hadn't moved yet. That cel was deleted while still in the list, and the next move hit a null layer (`Layer::findCelIterator`). Timeline frame drags go through the same `moveFrame`, so moving frames over a Smart Object risked a crash or a lost cel. The installed build crashed too.
+- Fix: `Layer::moveCel` calls `Layer::addCel` non-virtually; a move never replaces a cel.
+- New unit test `MoveCelOntoOccupiedFrameKeepsBothCels`.
+
+**Tests:**
+- `layer_smart_object_tests` **13/13** (scratch tree, see the entry below).
+- `smart_override_durations_test.py` **23/23**. It adds Frame Properties timing/Plays-for labels, checkbox → OK, GIF delays 30/5/30/50, undo, Lua clear, copy-frame and reverse-frames flag handling.
+- Regression on the new build: timeline_header_select 9/9, drawing_askpoint 7/7, playback 6/6, smart_tag_states 6/6, smart_object_live_preview all pass, first_click 6/6, delete_object 8/8, recorder 15/15. multicel_edit_e2e, smart_live_preview_e2e and smart_multicel_tier5 can't run here: Pillow is broken on Python 3.15 (`PIL._imaging` unknown slot ID 85). That's the environment, not the code.
+
+**Installed** with `tools\install-aseprite2.ps1` (exe identical to `build/bin`).
+
+**Harness note:** `app.range.frames = {...}` from Lua does nothing while the timeline is hidden, which is the default in a fresh test profile. Run `app.command.Timeline{ open = true }` first.
+
+## 2026-12-14 — Smart Object "Override with source durations" (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin's request: a Smart Object property so that playing the animation uses the Smart Object's frame durations, with an override toggle in the Properties dialog that opens on double-click.
+
+Arin's choices:
+- Duration source: the source file's timing.
+- Conflicts: the topmost visible Smart Object decides.
+- Scope: playback **and** export.
+
+The full contract is in PLAN.md ("Override frame durations").
+
+**Code:**
+- `doc/layer_smart_object.{h,cpp}`: `overrideFrameDurations()` / `setOverrideFrameDurations()`, user-data key `override_durations` (read/sync/clone), and static `frameDuration(sprite, frame)`.
+- `app/ui/editor/play_state.cpp`: `getNextFrameTime()` uses `frameDuration()`. This covers the main editor and the Preview window.
+- `app/file/file.{h,cpp}`: `FileOp::frameDuration()` reads a snapshot taken in `createSaveDocumentOperation()` on the UI thread. It feeds `FileAbstractImage::frameDuration()`, which covers GIF, WebP and FLI, plus the GIF duration warnings and `{duration}` in sequence filenames.
+- `app/doc_exporter.cpp`: sprite sheet JSON `duration` and `{duration}` filenames.
+- `.aseprite` saving is untouched.
+- UI: `data/widgets/layer_properties.xml` adds `sm_timing_label` and `sm_override_durations`. Strings are `layer_properties.sm_timing`, `sm_override_durations` and `sm_override_durations_tooltip`. `cmd_layer_properties.cpp` adds `applyOverrideDurations()`: an undoable `SetUserData` on every editable Smart Object in the selection.
+- Lua: `layer.smartObjectOverrideDurations` (`script/layer_class.cpp`).
+
+**Tests:**
+- `layer_smart_object_tests` **11/11**, including the new `OverrideFrameDurationsUsesTopmostVisibleSource`.
+  - Windows `build/` has `ENABLE_TESTS=OFF`, so this was built in a separate scratch tree.
+  - To get MSVC there: put `C:\Program Files (x86)\Microsoft Visual Studio\Installer` on PATH before `vcvars64.bat` (it calls `vswhere` by bare name), and pass `-DCMAKE_MAKE_PROGRAM=<pip ninja.exe>`.
+- New `tests/ui/smart_override_durations_test.py`: **12/12**. It covers the toggle in Layer Properties, undo/redo, measured playback speed on and off, GIF delays 30/50/30/50, sprite sheet JSON 300/500/300/500, unchanged host durations, and a hidden Smart Object not overriding.
+- Regression: smart_tag_states 6/6, smart_object_live_preview all pass, playback 6/6, drawing_askpoint 7/7.
+
+**Harness gotcha:** `UiTest.call()` puts its request sequence number in `cmd["id"]`. So `find(id=...)` / `click_widget(id=...)` never match a widget id. With `cls=` added, `click_widget` silently clicks the first visible widget of that class. Select by `text=` until that's fixed.
+
+**Installed** 2026-12-14 with `tools\install-aseprite2.ps1` (RelWithDebInfo; exe and pdb identical to `build/bin`). This includes the DrawingState crash fix below. `drawing_askpoint_test.py` passes 7/7 against the installed exe.
+
+**Not done:** double-clicking a Smart Object *cel* in the timeline still opens Cel Properties, and double-clicking it on the canvas does nothing. Only the layer row opens Layer Properties.
+
+## 2026-12-14 — Crash fix: Ctrl+Z after a pencil click in PixelLab pose-edit mode (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+**Crash** (dump `Aseprite 2.0-crash-2.0-dev+37d265996.dmp`, recording `usage/20261214-120450`, 12:08:27): null `m_toolLoop` in `DrawingState::onSetCursor`. Call chain: Ctrl+Z → `Undo` → `DrawingState::onBeforeCommandExecution` → `destroyLoopIfCanceled` → `Editor::backToPreviousState` → `setCursor`.
+
+**Cause:**
+- The PixelLab pose editor's `onclick` re-arms `app.editor:askPoint()` from a 10 ms `Timer` (`handle-pose.lua` `delayed_restart`).
+- A double-click landed in that gap and started a pencil `DrawingState`. The timer then pushed askPoint's `SelectBoxState` over the live stroke.
+- The mouse up went to the select box, so the stroke never finished. The stray red preview pixel is visible in shot 163.
+- On Ctrl+Z, the buried `DrawingState` cancelled its loop and popped the state above it (the select box) instead of itself. The dead `DrawingState` became current and crashed.
+- `Cancel` (which the pose script calls) would hit the same path.
+
+**Fix** (`src/app/ui/editor/drawing_state.{h,cpp}` only):
+- New `DrawingState::onLeaveState()`: when any state is pushed over it, the stroke is cancelled (rolled back) and the state returns `DiscardState`, so it can never be buried.
+- `destroyLoop()` moves the loop out of the members before committing. A script that reacts to the commit by pushing a state then sees no loop instead of re-entering `end()`.
+- New `leaveState()`: pops only if this state is still current.
+- `onMouseUp`/`destroyLoopIfCanceled` hold a ref to the state while committing.
+- `onSetCursor`/`onMouseUp` null-guard the loop.
+
+`editor.cpp` is unchanged. Deferring all discarded states was tried and reverted: `~MovingPixelsState` calls `contextBar->updateForActiveTool()` and must run before the next state's enter.
+
+**Test:** new `tests/ui/drawing_askpoint_test.py` (mouse down → Lua `askPoint` → mouse up → Ctrl+Z / Esc).
+- Old installed binary: dies with `0xC0000005`, reproducing the crash.
+- New build: **7/7**.
+- Regression: first_click 6/6, delete_object 8/8, recorder 15/15, playback 6/6.
+- Not run here: PIL-based suites (Pillow broken on Python 3.15) and smart_multicel_m2/m3 (need an exe path env).
+
+**Not solved:** the earlier crash at 12:03:45 (session `20261214-105338`, right after Edit > "Pose - edit" following Clear Cel on frames 46–50). Its dump was overwritten by the 12:08 one, because dumps are named by version only. Cause unknown; if it recurs, copy the `.dmp` away before restarting.
+
+## 2026-12-08 — Model Studio: add Mixamo FBX animations to a GLB + Mixamo-style Motion Tweaks (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin's request: add animations to a humanoid GLB (Cadence, `fEAR Fighter/References/Cadence Draft/Refined Model.glb`) from Mixamo FBX downloads, with tweak sliders like Mixamo's (Posture, Guard, Activity Level, Overdrive, Arm-Space, Trim).
+
+**Done:**
+- **FBX reading:** vendored [ufbx](https://github.com/ufbx/ufbx) v0.24.0 (MIT / public domain, `vendor/ufbx-LICENSE.txt`) as `src/app/easymetric/vendor/ufbx.{h,c}`. `ufbx.c` is compiled in `app-lib`.
+- **New** `src/app/easymetric/model_animation.{h,cpp}`:
+  - `readFbxMotion()` samples every node's world transform per frame. It converts to Y-up metres and takes the longest take.
+  - `addRetargetedClip()` bakes the motion into the GLB as a new glTF animation: LINEAR rotation channels for every matched joint plus a translation channel on the root (Hips).
+    - Joints match by `humanoidKey()`, so `mixamorig:LeftArm`, `mixamorig1_LeftArm` and `LeftArm` all match.
+    - Retargeting is world-space and rest-relative: `W = A·(Rs·Rs_rest⁻¹)·A⁻¹ · C_bone · Rt_rest`. `A` aligns the source body frame (hips, thighs and head) to the target's. `C_bone` turns the target bone's rest direction onto the source's, so A-pose and T-pose rigs both work.
+    - Root motion is scaled by the hip-height ratio.
+  - `removeAnimation()` drops a glTF animation. Its key data stays in the BIN chunk, unreferenced.
+  - `uniqueClipName()`.
+  - The project still stores one GLB, so a new clip is saved, undone and exported like the model's own clips.
+- **Motion Tweaks** (`model.cpp`), new `Settings` fields `posture/guard/armSpace/stance` (−100..100) and `activity` (0..200, default 100). They are persisted in the scene JSON, and older projects load as neutral. They are not part of `.json` configs, which hold no animation state.
+  - Applied live in `worldMatrices()`: each tweak rotates a joint's world matrix about its own origin, so descendants follow.
+    - Posture: Spine, Spine1 and Spine2 bend forward or back, up to 12° each.
+    - Guard: upper arms swing 40° forward; at positive values the forearms add 60°.
+    - Arm Space: upper arms swing 30° out or in.
+    - Stance: thighs swing 14° out or in. The feet are counter-rotated and the hips lowered, so the soles stay flat.
+  - The body frame follows the hips' current rotation.
+  - Activity scales every animated rotation around the clip's mean rotation (`Channel::mean`, computed at load).
+  - `Rig`, from `findRig()`, holds the joints by `humanoidKey()`. `Model::humanoid()` turns the four pose sliders on or off.
+  - `Clip::animation` is the glTF animation index.
+- **UI** (`model_studio.cpp`, Animation tab):
+  - **Add Animation (FBX)...** reads the file and bakes the clip in a cancellable job. It selects the new clip and reports the matched joint count. It is one undo step via `replaceModel()`.
+  - **Remove Clip** asks for confirmation and is undoable.
+  - A new **Motion Tweaks** section has Posture, Guard, Activity Level, Overdrive (= Speed ×100), Arm Space, Stance Width and Reset Tweaks. A drag previews; release calls `apply()`.
+  - Trim is the existing From/To (ms). In Place is the existing Hold X/Y/Z.
+- New strings are in `[easymetric_model]`.
+
+**Verification (Windows MSVC):**
+- `app-lib` builds.
+- `aseprite.exe` linked once Arin closed the running instance. Installed with `tools\install-aseprite2.ps1`; the installed exe is byte-identical to `build\bin`, and the new strings are in the installed `data/strings/en.ini`.
+- `model_tests.cpp` was compiled through a temporary gtest shim in the session scratchpad and linked with the `aseprite.exe` library order: **24/24 pass** (21 existing, 3 new).
+- Real data: the Mixamo "Slow Movement Idle" FBX has 127 frames at 30 fps (4.2 s), and its rest pose is a T-pose in metres. On Cadence, 52 of 61 joints match; the 9 unmatched are hair (Braid1-5, Left/RightBang1-2) and follow their parents.
+  - Rendered contact sheets show the fighting idle correctly from the front and side.
+  - Every tweak bends the expected way.
+  - The GLB's own clips (`human_000026`, `human_000091`) still play.
+  - Remove Clip brings the clip count back to 2.
+- Not yet checked by hand in the GUI: the file dialog, slider feel and undo.
+
+**Gotchas:**
+- Mixamo's Posture, Guard, Activity and Arm-Space are computed on Mixamo's server per animation and are **not stored in the FBX**. Ours are generic equivalents that work on any clip, the GLB's own clips included.
+- MSVC: a local `apply(std::array, …)` collides with `std::apply` through argument-dependent lookup. The helper in `model_animation.cpp` is named `transformPoint` for that reason.
+- Test GLB builders: don't read `data.size()` in the same call that does `std::move(data)`. MSVC evaluates arguments right to left.
+- The paused request "reusable camera/lighting config presets" (2026-12-08, before this) is **not started**. Notes: the config already saves and loads, but `target`/`framing` are absolute and don't transfer between differently shaped models, nothing is reused on import, and `motion` holds are still exported.
+
+## 2026-12-05 — Studio side-panel UX: Six Surface Fields + Model Studio sidebar (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin's report: in the Fields and the Model Studio sidebar there were too many options in one list. Sliders ran the full row with no way to type a value. Scrolling didn't work well and the panels lagged.
+
+**Root causes found:**
+- `ui::Slider` and `ui::IntEntry` take the mouse wheel and change their value. A wheel over a slider or size field changed yaw, pivot or model size instead of scrolling the panel. `fields_test.py` already worked around this.
+- Every Fields slider step ran `pollAndRender(true)` synchronously: a full 3D render, several times per mouse move.
+- Wide multi-control rows (Yaw + Pitch, Pivot X/Y/Z + buttons, the Auto-align row) were wider than the pane, so they were clipped under a horizontal scrollbar.
+- Model Studio's sidebar `ui::View` never handled the wheel. Its sidebar was a fixed 270 px, and the Output block sat outside the scroll area.
+
+**Done:**
+- **New** `src/app/easymetric/panel_widgets.{h,cpp}`:
+  - `ScrollPanel`: the wheel scrolls anywhere. The content is held to the pane width, so expansive children shrink instead of overflowing. `followFocus()` reveals a newly focused field.
+  - `Section`: a collapsible header. Collapsed state is kept in the pref `easymetric.collapsed_sections`. Enter or Space toggles the focused header.
+  - `PanelSlider`: a plain wheel passes up to the panel, and Ctrl+wheel steps by 1. A double-click resets to the default; a second press within 400 ms counts too, because the UI test harness sends no OS double-click.
+  - `ValueEntry`: typed number. It accepts a minus sign, Enter, ↑/↓ (Shift ×10), Esc to revert and focus loss.
+  - `ValueSlider`: label, slider and entry on one row, with `Change` and `Commit` signals.
+- **Six Surface Fields** (`cmd_easymetric.cpp` `buildFieldsControls`):
+  - Eight sections: Object, Camera, Pivot, Render Style, Model Size, Auto-align, Depth & Layers, Preview.
+  - Yaw, Pitch, Pivot X/Y/Z, Max px and BG Alpha are `ValueSlider`s, one per row.
+  - Source, Render, Export .OBJ and Exit sit in a pinned footer, `m_fieldsFooter`.
+  - Pop-out and dock now move `m_fieldsColumn`, which is the scroll area plus the footer.
+  - A slider step only sets `m_lastHash = 0`, so the 33 ms timer renders it. The release renders immediately.
+  - While a Fields slider is dragged, renders are throttled to at most every max(33 ms, 1.5× the last render). See `fieldsSliderDragging()`.
+  - `NumberField` passes a plain wheel up to the panel.
+- **Model Studio** (`model_studio.cpp`):
+  - Sections inside each tab, and Config and Output as sections.
+  - Camera Yaw, Camera Pitch and Time (ms) are `ValueSlider`s. Drags preview; `commit()` runs only on release or a typed value.
+  - Render Pose and Bake Sequence are in a pinned footer.
+  - `SidebarGrip` resizes the sidebar between 240 and 640 px. The width is kept in the pref `easymetric.model_sidebar_width`, default 300.
+- New strings are in `[easymetric_model]` and new prefs are in `pref.xml`.
+
+**Verification (Windows MSVC build):**
+- `tests/run_all.py`: every Easymetric Lua suite, `check_golden` and all Easymetric UI suites pass.
+- Five smart-object UI suites can't start on this machine: Pillow fails on Python 3.15 ("unknown slot ID 85"), and m2/m3 fail on a missing exe path. These failures are environmental and don't involve the changed code.
+- New `tests/ui/panel_ux_test.py`: 18/18.
+- `six_surface_shades_test.py`: 8/8. It was updated because Render is pinned now, and it waits for the first render after a reopen.
+- Model Studio was checked by hand by importing a generated cube GLB through the non-native file selector: sections show, the wheel scrolls without changing values, and the grip resizes the sidebar.
+- Installed with `tools/install-aseprite2.ps1` to `%LOCALAPPDATA%\Programs\Aseprite 2.0`; the installed exe is byte-identical to `build\bin`.
+- **Follow-up fix (Arin's screenshot):** in the popped-out "Preview & Fields" window, the Fields scroll area collapsed to 8 px with an empty block under it. Cause: `popOutPreview()` put a fixed size hint on `m_fieldsColumn`, but `ui::Box::onResize` measures spare room against its own `sizeHint()`, so its children got none. The hint is now on `m_fieldsView` (the scroll view), capped to 45% of the screen height.
+  - The scripted `previewFloat` dock/toggle now closes the floating window (`closeFloatingColumn()`); calling `dockPreview()` alone left an emptied window on screen.
+  - `panel_ux_test.py` has pop-out and dock checks: 22/22. Rebuilt and reinstalled.
+- **Gotcha:** never `setSizeHint()` on a `ui::Box` whose children should share leftover space. Put the hint on a leaf or a `ui::View`.
+
+**Gotchas:**
+- Tab doesn't move focus between fields in this app; it drops focus to the canvas.
+- Section header text is painted directly, so `&` isn't treated as a mnemonic.
+- `uitest.type()` can't type `/`, `\` or `:`. To import a file in a UI test, set `app.preferences.file_selector.current_folder` and `use_native_file_dialog = false` first.
+
 ## 2026-12-01 — Smart Object Live Preview & Multi-Cel Move/Edit (`Aseprite-2.0`, M1–M3 + M4 Phase 1 DONE; M4 Phase 2 audited on Linux, Windows pending)
 
 **User Goals:**
@@ -636,9 +865,9 @@ powershell -File tools\start-aseprite2.ps1
   and sprite baking implemented. Linux build and native tests passed. Windows verification pending.
 - [x] **Six Surface Studio shades** — optional 2–8 shade Diffuse lighting in preview and
   baked output; smooth default. Studio preference persists across sessions.
-
 - [x] **Model Studio GLB import and in-place clips** — share repeated decoded images,
   bound decoded texture memory, and provide independent Hold X/Y/Z Position controls.
+
 - [~] **Phase 8** Smart Object Live Preview & Multi-Cel Move/Edit — M1–M4 implemented and independently audited on Linux (`36/36` C++, `31/31` Lua, `31/31` UI, `47/47` E2E). Windows MSVC verification remains pending (see top section).
 
 ## Open questions for user (defaults applied meanwhile)

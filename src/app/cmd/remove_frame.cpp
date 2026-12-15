@@ -15,6 +15,7 @@
 #include "app/doc_event.h"
 #include "doc/cels_range.h"
 #include "doc/layer.h"
+#include "doc/layer_smart_object.h"
 #include "doc/sprite.h"
 
 namespace app { namespace cmd {
@@ -28,6 +29,7 @@ RemoveFrame::RemoveFrame(Sprite* sprite, frame_t frame)
   , m_frameRemoved(false)
 {
   m_frameDuration = sprite->frameDuration(frame);
+  m_keepDuration = LayerSmartObject::keepsFrameDuration(sprite, frame);
   for (Cel* cel : sprite->cels(m_frame)) {
     if (cel->layer() && cel->layer()->isSmartObject())
       continue;
@@ -72,6 +74,8 @@ void RemoveFrame::onUndo()
   if (m_frameRemoved)
     sprite->addFrame(m_frame);
   sprite->setFrameDuration(m_frame, m_frameDuration);
+  if (m_keepDuration)
+    LayerSmartObject::setKeepsFrameDuration(sprite->userData(), m_frame, true);
   sprite->incrementVersion();
   m_seq.undo();
 

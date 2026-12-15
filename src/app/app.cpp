@@ -54,6 +54,7 @@
 #include "app/ui/main_window.h"
 #include "app/ui/status_bar.h"
 #include "app/ui/toolbar.h"
+#include "app/ui/touch_input.h"
 #include "app/ui/workspace.h"
 #include "app/ui_context.h"
 #include "app/session_recorder.h"
@@ -503,10 +504,12 @@ void App::run(const bool runGuiManager)
     // Run the GUI
     if (isGui()) {
       auto manager = ui::Manager::getDefault();
+      // Pen-first touch input: detects a pen, keeps fingers off the
+      // canvas in pen mode, two/three-finger taps = Undo/Redo. It also
+      // applies "one finger as mouse movement" on Windows tablets.
+      TouchInput touchInput(manager);
+
 #if LAF_WINDOWS
-      // How to interpret one finger on Windows tablets.
-      manager->display()->nativeWindow()->setInterpretOneFingerGestureAsMouseMovement(
-        preferences().experimental.oneFingerAsMouseMovement());
   #if ENABLE_WEBP && LAF_SKIA
       // In Windows we use a custom webp decoder for drag & drop operations.
       os::set_decode_webp(util::decode_webp);

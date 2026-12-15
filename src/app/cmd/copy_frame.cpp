@@ -14,7 +14,10 @@
 #include "app/cmd/add_frame.h"
 #include "app/cmd/copy_cel.h"
 #include "app/cmd/set_frame_duration.h"
+#include "app/cmd/set_user_data.h"
+#include "app/doc.h"
 #include "doc/layer.h"
+#include "doc/layer_smart_object.h"
 #include "doc/sprite.h"
 
 namespace app { namespace cmd {
@@ -36,6 +39,15 @@ void CopyFrame::onExecute()
 
   executeAndAdd(new cmd::AddFrame(sprite, m_newFrame));
   executeAndAdd(new cmd::SetFrameDuration(sprite, m_newFrame, msecs));
+
+  // The copy keeps the Smart Object "keep duration" flag too. (After
+  // AddFrame, the source frame has shifted if it was at/after m_newFrame.)
+  const frame_t shiftedFrom = (fromFrame >= m_newFrame ? fromFrame + 1 : fromFrame);
+  if (LayerSmartObject::keepsFrameDuration(sprite, shiftedFrom)) {
+    UserData data = sprite->userData();
+    LayerSmartObject::setKeepsFrameDuration(data, m_newFrame, true);
+    executeAndAdd(new cmd::SetUserData(sprite, data, static_cast<Doc*>(sprite->document())));
+  }
 
   // Do not copy cels (cmd::CopyCel must be called from outside)
 }

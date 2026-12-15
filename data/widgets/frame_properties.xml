@@ -12,6 +12,17 @@
     <expr id="frlen" magnet="true" />
     <box cell_align="horizontal" />
 
+    <label text="@.sm_timing" id="sm_timing_label" />
+    <label text="" id="sm_timing" />
+    <box cell_align="horizontal" />
+
+    <box id="sm_keep_space" />
+    <check text="@.sm_keep" id="sm_keep" tooltip="@.sm_keep_tooltip" cell_hspan="2" />
+
+    <label text="@.plays_for" id="plays_for_label" />
+    <label text="" id="plays_for" />
+    <box cell_align="horizontal" />
+
     <separator horizontal="true" cell_hspan="3" />
 
     <box horizontal="true" homogeneous="true" cell_hspan="3" cell_align="right">

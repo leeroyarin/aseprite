@@ -1,4 +1,4 @@
-local dir = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Music Store/Export/Instruments/"
+local dir = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Instruments/"
 local out = io.open("c:/Users/leero/Source/Repos/aseprite2/tools/inspect_gp.txt", "w")
 
 local function dumpLayers(layers, indent)
@@ -19,7 +19,7 @@ local function dumpLayers(layers, indent)
   end
 end
 
-local gp = app.open(dir .. "Grand Piano.aseprite")
+local gp = app.open(dir .. "Grand Piano/Grand Piano.aseprite")
 if gp then
   out:write("=== Grand Piano.aseprite (" .. gp.width .. "x" .. gp.height .. ") ===\n")
   dumpLayers(gp.layers, "  ")
@@ -27,7 +27,7 @@ if gp then
   gp:close()
 end
 
-local p = app.open(dir .. "Piano.aseprite")
+local p = app.open(dir .. "Keyboard/Piano.aseprite")
 if p then
   out:write("=== Piano.aseprite (" .. p.width .. "x" .. p.height .. ") ===\n")
   dumpLayers(p.layers, "  ")

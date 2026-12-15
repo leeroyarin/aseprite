@@ -477,8 +477,11 @@ target_sources(app-lib PRIVATE
   commands/cmd_version.cpp
   commands/cmd_easymetric.cpp
   easymetric/model.cpp
+  easymetric/model_animation.cpp
+  easymetric/vendor/ufbx.c
   easymetric/model_project.cpp
   easymetric/model_studio.cpp
+  easymetric/panel_widgets.cpp
   versions/version_store.cpp
   commands/cmd_scroll.cpp
   commands/cmd_scroll_center.cpp
@@ -715,6 +718,7 @@ target_sources(app-lib PRIVATE
   ui/timeline/doc_providers.cpp
   ui/timeline/timeline.cpp
   ui/toolbar.cpp
+  ui/touch_input.cpp
   ui/user_data_view.cpp
   ui/window_with_hand.cpp
   ui/workspace.cpp

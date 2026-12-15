@@ -171,8 +171,12 @@ class UiTest:
         return r.get("output", "")
 
     # ------------------------------------------------------------------ input
-    def click(self, x, y, button="left", mods="", settle=60):
-        return self.call("click", x=x, y=y, button=button, mods=mods, settle=settle)
+    def click(self, x, y, button="left", mods="", settle=60, pointer=None):
+        """pointer: None (mouse), "touch", "pen" or "eraser" (event pointer type)."""
+        kw = dict(x=x, y=y, button=button, mods=mods, settle=settle)
+        if pointer:
+            kw["pointer"] = pointer
+        return self.call("click", **kw)
 
     def double_click(self, x, y, button="left"):
         return self.call("double_click", x=x, y=y, button=button)
@@ -183,10 +187,13 @@ class UiTest:
     def move(self, x, y):
         return self.call("mouse_move", x=x, y=y)
 
-    def drag(self, x1, y1, x2, y2, steps=8, button="left", mods="", via=None, stepMs=16):
+    def drag(self, x1, y1, x2, y2, steps=8, button="left", mods="", via=None, stepMs=16,
+             pointer=None):
         kw = dict(x1=x1, y1=y1, x2=x2, y2=y2, steps=steps, button=button, mods=mods, stepMs=stepMs)
         if via:
             kw["via"] = via
+        if pointer:
+            kw["pointer"] = pointer
         return self.call("drag", **kw)
 
     def wheel(self, x, y, dy=1, dx=0, mods=""):

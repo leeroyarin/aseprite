@@ -10,7 +10,10 @@
 #include "app/doc.h"
 #include "app/doc_api.h"
 #include "app/easymetric/model.h"
+#include "app/easymetric/model_animation.h"
 #include "app/easymetric/model_project.h"
+#include "app/easymetric/panel_widgets.h"
+#include "app/pref/preferences.h"
 #include "app/file_selector.h"
 #include "app/i18n/strings.h"
 #include "app/job.h"
@@ -49,7 +52,9 @@
 #include "ui/message.h"
 #include "ui/paint_event.h"
 #include "ui/scale.h"
+#include "ui/size_hint_event.h"
 #include "ui/slider.h"
+#include "ui/system.h"
 #include "ui/timer.h"
 #include "ui/view.h"
 
@@ -403,6 +408,83 @@ struct Number {
   void set(float value) const { entry->setText(fmt::format("{:.6g}", value)); }
 };
 
+// Drag handle between the preview and the sidebar (2026-12-05): the sidebar
+// used to be fixed at 270 px, too narrow for its rows. Dragging resizes it;
+// the width is kept in the easymetric preferences.
+class SidebarGrip : public ui::Widget {
+public:
+  explicit SidebarGrip(ui::Widget* sidebar) : m_sidebar(sidebar) {}
+
+  static int minWidth() { return 240 * ui::guiscale(); }
+  static int maxWidth() { return 640 * ui::guiscale(); }
+
+  static void applyWidth(ui::Widget* sidebar, int width)
+  {
+    width = std::clamp(width, minWidth(), maxWidth());
+    sidebar->setMinSize(gfx::Size(width, 0));
+    sidebar->setMaxSize(gfx::Size(width, std::numeric_limits<int>::max()));
+  }
+
+protected:
+  void onSizeHint(ui::SizeHintEvent& ev) override
+  {
+    ev.setSizeHint(gfx::Size(6 * ui::guiscale(), 1));
+  }
+
+  bool onProcessMessage(ui::Message* msg) override
+  {
+    switch (msg->type()) {
+      case ui::kSetCursorMessage: ui::set_mouse_cursor(ui::kSizeWECursor); return true;
+      case ui::kMouseEnterMessage:
+      case ui::kMouseLeaveMessage: invalidate(); break;
+      case ui::kMouseDownMessage:
+        m_startX = static_cast<ui::MouseMessage*>(msg)->position().x;
+        m_startW = m_sidebar->bounds().w;
+        captureMouse();
+        invalidate();
+        return true;
+      case ui::kMouseMoveMessage:
+        if (hasCapture()) {
+          const int dx = static_cast<ui::MouseMessage*>(msg)->position().x - m_startX;
+          applyWidth(m_sidebar, m_startW - dx);
+          if (parent())
+            parent()->layout();
+          return true;
+        }
+        break;
+      case ui::kMouseUpMessage:
+        if (hasCapture()) {
+          releaseMouse();
+          invalidate();
+          Preferences::instance().easymetric.modelSidebarWidth(m_sidebar->bounds().w /
+                                                               ui::guiscale());
+          return true;
+        }
+        break;
+      default: break;
+    }
+    return ui::Widget::onProcessMessage(msg);
+  }
+
+  void onPaint(ui::PaintEvent& ev) override
+  {
+    ui::Graphics* g = ev.graphics();
+    const gfx::Rect rc = clientBounds();
+    const int s = ui::guiscale();
+    const bool hot = hasMouse() || hasCapture();
+    g->fillRect(hot ? gfx::rgba(120, 170, 220) : gfx::rgba(45, 55, 66),
+                gfx::Rect(rc.x + rc.w / 2 - s, rc.y, 2 * s, rc.h));
+    const int midY = rc.y + rc.h / 2;
+    g->fillRect(hot ? gfx::rgba(160, 200, 240) : gfx::rgba(80, 95, 110),
+                gfx::Rect(rc.x + rc.w / 2 - s, midY - 12 * s, 2 * s, 24 * s));
+  }
+
+private:
+  ui::Widget* m_sidebar;
+  int m_startX = 0;
+  int m_startW = 0;
+};
+
 class ModelStudio : public ui::Box {
 public:
   ModelStudio(DocView& view, std::function<void()> surfaces, std::function<void()> close)
@@ -432,17 +514,23 @@ public:
     m_preview->finish = [this] { action([this] { commit(); }); };
     addChild(m_preview);
 
+    // Sidebar (2026-12-05, Arin's UI report): resizable via the grip, the
+    // controls scroll with the wheel anywhere (sliders and number boxes pass
+    // a plain wheel up), options are grouped into collapsible sections, and
+    // Render Pose / Bake Sequence plus the status line stay pinned under the
+    // scrolling area.
     m_sidebar = new ui::VBox;
     m_sidebar->setChildSpacing(4 * ui::guiscale());
-    m_sidebar->setMinSize(gfx::Size(270 * ui::guiscale(), 0));
-    m_sidebar->setMaxSize(gfx::Size(270 * ui::guiscale(), std::numeric_limits<int>::max()));
+    SidebarGrip::applyWidth(
+      m_sidebar,
+      Preferences::instance().easymetric.modelSidebarWidth() * ui::guiscale());
+    addChild(new SidebarGrip(m_sidebar));
     addChild(m_sidebar);
 
-    auto* scroll = new ui::View;
-    scroll->setExpansive(true);
     auto* controls = new ui::VBox;
     controls->setChildSpacing(4 * ui::guiscale());
-    scroll->attachToView(controls);
+    controls->setBorder(gfx::Border(0, 0, 4 * ui::guiscale(), 0));
+    auto* scroll = new easymetric::ScrollPanel(controls);
     m_sidebar->addChild(scroll);
 
     auto& source = row(*controls);
@@ -479,12 +567,13 @@ public:
     m_tools = new ui::VBox;
     m_tools->setChildSpacing(4 * ui::guiscale());
     controls->addChild(m_tools);
-    auto& cfgFiles = row(*m_tools);
-    button(cfgFiles, MODEL_TEXT(save_config), [this] { saveConfig(); });
-    button(cfgFiles, MODEL_TEXT(load_config), [this] { loadConfig(); });
-    auto& cfgClip = row(*m_tools);
-    button(cfgClip, MODEL_TEXT(copy_config), [this] { copyConfig(); });
-    button(cfgClip, MODEL_TEXT(paste_config), [this] { pasteConfig(); });
+    auto& configBox = section(*m_tools, MODEL_TEXT(config_section), "config");
+    auto& cfgFiles = row(configBox);
+    button(cfgFiles, MODEL_TEXT(save_config), [this] { saveConfig(); })->setExpansive(true);
+    button(cfgFiles, MODEL_TEXT(load_config), [this] { loadConfig(); })->setExpansive(true);
+    auto& cfgClip = row(configBox);
+    button(cfgClip, MODEL_TEXT(copy_config), [this] { copyConfig(); })->setExpansive(true);
+    button(cfgClip, MODEL_TEXT(paste_config), [this] { pasteConfig(); })->setExpansive(true);
     auto* tabs = new ButtonSet(3, true);
     tabs->addItem(MODEL_TEXT(model))->initTheme();
     tabs->addItem(MODEL_TEXT(lighting))->initTheme();
@@ -514,8 +603,17 @@ public:
 
     m_output = new ui::VBox;
     m_output->setChildSpacing(3 * ui::guiscale());
-    m_sidebar->addChild(m_output);
-    buildOutput(*m_output);
+    controls->addChild(m_output);
+    auto& outputBox = section(*m_output, MODEL_TEXT(output_section), "output");
+    buildOutput(outputBox);
+    // Pinned footer: the two render buttons are the end goal of the whole
+    // sidebar, so they never scroll away.
+    m_footer = new ui::VBox;
+    m_footer->setChildSpacing(3 * ui::guiscale());
+    m_sidebar->addChild(m_footer);
+    auto& bake = row(*m_footer);
+    button(bake, MODEL_TEXT(render_pose), [this] { renderOutput(false); })->setExpansive(true);
+    button(bake, MODEL_TEXT(bake_sequence), [this] { renderOutput(true); })->setExpansive(true);
     m_status = new ui::Label("");
     m_sidebar->addChild(m_status);
     m_scroll = scroll;
@@ -591,6 +689,15 @@ private:
 
   void label(ui::Box& parent, const Text& name) { parent.addChild(new ui::Label(name)); }
 
+  // A collapsible group; returns its body. `key` names the remembered
+  // collapsed state.
+  ui::VBox& section(ui::Box& parent, const Text& title, const std::string& key)
+  {
+    auto* sec = new easymetric::Section(title, "model." + key);
+    parent.addChild(sec);
+    return *sec->body();
+  }
+
   Number number(ui::Box& parent, const Text& name, float min, float max)
   {
     if (!name.empty())
@@ -627,8 +734,9 @@ private:
     return { fields[0].value(), fields[1].value(), fields[2].value() };
   }
 
-  void buildModel(ui::Box& panel)
+  void buildModel(ui::Box& tab)
   {
+    auto& panel = section(tab, MODEL_TEXT(model_setup_section), "setup");
     m_orientation = vectorFields(panel, MODEL_TEXT(orientation), -360, 360);
     auto& setup = row(panel);
     m_modelScale = number(setup, MODEL_TEXT(scale), 0.01f, 100);
@@ -641,7 +749,8 @@ private:
       apply(std::move(next));
     });
 
-    auto& sides = row(panel);
+    auto& camera = section(tab, MODEL_TEXT(camera_section), "camera");
+    auto& sides = row(camera);
     int quarter = 0;
     for (const auto& side :
          { MODEL_TEXT(front), MODEL_TEXT(right), MODEL_TEXT(back), MODEL_TEXT(left) }) {
@@ -654,38 +763,33 @@ private:
       });
       ++quarter;
     }
-    button(panel, MODEL_TEXT(set_front), [this] {
+    button(camera, MODEL_TEXT(set_front), [this] {
       m_settings.heading = m_settings.yaw;
       commit();
       refreshCamera();
       setStatus(MODEL_TEXT(front_saved));
     });
     m_heading = new ui::Label("");
-    panel.addChild(m_heading);
+    camera.addChild(m_heading);
 
-    auto& yawRow = row(panel);
-    label(yawRow, MODEL_TEXT(yaw));
-    m_yaw = new ui::Slider(-180, 180, 45);
-    m_yaw->setExpansive(true);
-    yawRow.addChild(m_yaw);
-    auto& pitchRow = row(panel);
-    label(pitchRow, MODEL_TEXT(pitch));
-    m_pitch = new ui::Slider(-75, 75, 30);
-    m_pitch->setExpansive(true);
-    pitchRow.addChild(m_pitch);
+    // Each slider has a typed value next to it (2026-12-05). A drag only
+    // previews; the project is written once, on release or a typed value.
+    m_yaw = new easymetric::ValueSlider(MODEL_TEXT(yaw), -180, 180, 45, 0);
+    m_pitch = new easymetric::ValueSlider(MODEL_TEXT(pitch), -75, 75, 30, 30);
+    camera.addChild(m_yaw);
+    camera.addChild(m_pitch);
     const auto change = [this] {
       m_settings.yaw = std::remainder(m_settings.heading + m_yaw->getValue(), 360.0f);
       m_settings.pitch = float(m_pitch->getValue());
       requestPreview();
-      if (!m_yaw->hasCapture() && !m_pitch->hasCapture())
-        action([this] { commit(); });
     };
     m_yaw->Change.connect(change);
     m_pitch->Change.connect(change);
-    m_yaw->SliderReleased.connect([this] { action([this] { commit(); }); });
-    m_pitch->SliderReleased.connect([this] { action([this] { commit(); }); });
+    m_yaw->Commit.connect([this] { action([this] { commit(); }); });
+    m_pitch->Commit.connect([this] { action([this] { commit(); }); });
 
-    auto& framing = row(panel);
+    auto& panelView = section(tab, MODEL_TEXT(view_section), "view");
+    auto& framing = row(panelView);
     m_framing = number(framing, MODEL_TEXT(framing), 1e-12f, 1e15f);
     const auto applyFraming = [this] {
       Settings next = m_settings;
@@ -694,18 +798,19 @@ private:
     };
     button(framing, MODEL_TEXT(apply), applyFraming);
     bindEnter(m_framing, applyFraming);
-    auto& fit = row(panel);
+    auto& fit = row(panelView);
     button(fit, MODEL_TEXT(fit_model), [this] { fitScene(false); });
     button(fit, MODEL_TEXT(fit_sequence), [this] { fitScene(true); });
-    auto& zoom = row(panel);
+    auto& zoom = row(panelView);
     label(zoom, MODEL_TEXT(preview_zoom));
     button(zoom, MODEL_TEXT(zoom_out), [this] { m_preview->zoom(0.8f); });
     button(zoom, MODEL_TEXT(zoom_in), [this] { m_preview->zoom(1.25f); });
     button(zoom, MODEL_TEXT(reset), [this] { m_preview->resetZoom(); });
   }
 
-  void buildLighting(ui::Box& panel)
+  void buildLighting(ui::Box& tab)
   {
+    auto& panel = section(tab, MODEL_TEXT(lights_section), "lights");
     auto& select = row(panel);
     m_lights = combo(select, {});
     m_lights->Change.connect([this] {
@@ -726,7 +831,8 @@ private:
         apply(std::move(next));
       }
     });
-    auto& ambient = row(panel);
+    auto& scene = section(tab, MODEL_TEXT(scene_light_section), "scene");
+    auto& ambient = row(scene);
     m_ambient = number(ambient, MODEL_TEXT(ambient), 0, 2);
     const auto applyAmbient = [this] {
       Settings next = m_settings;
@@ -735,7 +841,7 @@ private:
     };
     button(ambient, MODEL_TEXT(apply), applyAmbient);
     bindEnter(m_ambient, applyAmbient);
-    auto& shadow = row(panel);
+    auto& shadow = row(scene);
     m_shadowStrength = number(shadow, MODEL_TEXT(shadow_strength), 0, 1);
     const auto applyShadow = [this] {
       Settings next = m_settings;
@@ -744,7 +850,7 @@ private:
     };
     button(shadow, MODEL_TEXT(apply), applyShadow);
     bindEnter(m_shadowStrength, applyShadow);
-    m_groundShadow = check(panel, MODEL_TEXT(ground_shadow));
+    m_groundShadow = check(scene, MODEL_TEXT(ground_shadow));
     m_groundShadow->Click.connect([this] {
       action([this] {
         Settings next = m_settings;
@@ -752,7 +858,7 @@ private:
         apply(std::move(next));
       });
     });
-    auto& shades = row(panel);
+    auto& shades = row(scene);
     m_shadesEnabled = check(shades, MODEL_TEXT(shades));
     m_shades = number(shades, "", float(kMinShades), float(kMaxShades));
     const auto applyShades = [this] {
@@ -818,8 +924,9 @@ private:
     });
   }
 
-  void buildAnimation(ui::Box& panel)
+  void buildAnimation(ui::Box& tab)
   {
+    auto& panel = section(tab, MODEL_TEXT(clip_section), "clip");
     m_clips = combo(panel, {});
     m_clips->Change.connect([this] {
       if (m_refreshing || !m_model)
@@ -834,6 +941,10 @@ private:
         apply(std::move(next));
       });
     });
+    // Mixamo FBX motions are retargeted onto this model's skeleton and baked
+    // into its GLB as a new clip (2026-12-08).
+    button(panel, MODEL_TEXT(import_animation), [this] { importAnimation(); });
+    m_removeClip = button(panel, MODEL_TEXT(remove_clip), [this] { removeClip(); });
     auto& trim = row(panel);
     m_start = number(trim, MODEL_TEXT(from_ms), 0, 599999);
     m_end = number(trim, MODEL_TEXT(to_ms), 1, 600000);
@@ -897,7 +1008,10 @@ private:
       setStatus(m_settings.turntable ? MODEL_TEXT(turntable_on) : MODEL_TEXT(turntable_off));
     });
 
-    auto& play = row(panel);
+    buildTweaks(section(tab, MODEL_TEXT(tweaks_section), "tweaks"));
+
+    auto& playback = section(tab, MODEL_TEXT(playback_section), "playback");
+    auto& play = row(playback);
     m_play = button(play, MODEL_TEXT(play), [this] {
       m_playing = !m_playing;
       if (m_playing && m_time >= duration(m_settings))
@@ -906,9 +1020,10 @@ private:
       refreshTime();
       requestPreview();
     });
-    m_scrub = new ui::Slider(0, 1000, 0);
-    m_scrub->setExpansive(true);
-    play.addChild(m_scrub);
+    m_play->setExpansive(true);
+    // Time scrubber on its own row, in ms, with a typed value.
+    m_scrub = new easymetric::ValueSlider(MODEL_TEXT(time_ms), 0, 1000, 0, 0);
+    playback.addChild(m_scrub);
     m_scrub->Change.connect([this] {
       m_playing = false;
       m_time = m_scrub->getValue();
@@ -917,12 +1032,13 @@ private:
     });
 
     m_sequence = new ui::Label("");
-    panel.addChild(m_sequence);
+    playback.addChild(m_sequence);
+    auto& keysBox = section(tab, MODEL_TEXT(keys_section), "keys");
     m_tracks = combo(
-      panel,
+      keysBox,
       { MODEL_TEXT(position_keys), MODEL_TEXT(rotation_keys), MODEL_TEXT(scale_keys) });
     m_tracks->Change.connect([this] { refreshKeys(); });
-    m_keys = combo(panel, {});
+    m_keys = combo(keysBox, {});
     m_keys->Change.connect([this] {
       if (m_refreshing)
         return;
@@ -936,11 +1052,55 @@ private:
       refreshTime();
       requestPreview();
     });
-    m_keyValues = vectorFields(panel, MODEL_TEXT(key_value), -10000, 10000);
-    button(panel, MODEL_TEXT(set_key), [this] { changeKey(KeyAction::Set); });
-    auto& keys = row(panel);
+    m_keyValues = vectorFields(keysBox, MODEL_TEXT(key_value), -10000, 10000);
+    button(keysBox, MODEL_TEXT(set_key), [this] { changeKey(KeyAction::Set); });
+    auto& keys = row(keysBox);
     button(keys, MODEL_TEXT(move_key), [this] { changeKey(KeyAction::Move); });
     button(keys, MODEL_TEXT(delete_key), [this] { changeKey(KeyAction::Remove); });
+  }
+
+  // Mixamo-style sliders over the active clip (2026-12-08). A drag previews;
+  // the project is written once, on release or a typed value.
+  void buildTweaks(ui::Box& panel)
+  {
+    struct Spec {
+      easymetric::ValueSlider** widget;
+      Text name;
+      int min, max, value;
+      float Settings::* field;
+      float scale;
+    };
+    m_tweakNote = new ui::Label(MODEL_TEXT(tweaks_need_rig));
+    panel.addChild(m_tweakNote);
+    const Spec specs[] = {
+      { &m_posture,   MODEL_TEXT(posture),   -100, 100, 0,   &Settings::posture,  1     },
+      { &m_guard,     MODEL_TEXT(guard),     -100, 100, 0,   &Settings::guard,    1     },
+      { &m_activity,  MODEL_TEXT(activity),  0,    200, 100, &Settings::activity, 1     },
+      { &m_overdrive, MODEL_TEXT(overdrive), 25,   400, 100, &Settings::speed,    0.01f },
+      { &m_armSpace,  MODEL_TEXT(arm_space), -100, 100, 0,   &Settings::armSpace, 1     },
+      { &m_stance,    MODEL_TEXT(stance),    -100, 100, 0,   &Settings::stance,   1     },
+    };
+    for (const auto& spec : specs) {
+      auto* slider =
+        new easymetric::ValueSlider(spec.name, spec.min, spec.max, spec.value, spec.value);
+      *spec.widget = slider;
+      panel.addChild(slider);
+      slider->Change.connect([this, slider, field = spec.field, scale = spec.scale] {
+        m_settings.*field = float(slider->getValue()) * scale;
+        requestPreview();
+      });
+      // apply() rather than commit(): Overdrive changes the clip duration,
+      // which the timing fields and the scrubber show.
+      slider->Commit.connect([this] { action([this] { apply(Settings(m_settings)); }); });
+    }
+    button(panel, MODEL_TEXT(reset_tweaks), [this] {
+      Settings next = m_settings;
+      next.posture = next.guard = next.armSpace = next.stance = 0;
+      next.activity = 100;
+      next.speed = 1;
+      apply(std::move(next));
+      setStatus(MODEL_TEXT(tweaks_reset));
+    });
   }
 
   void buildOutput(ui::Box& panel)
@@ -1046,9 +1206,6 @@ private:
       });
     });
     m_destination = combo(panel, { MODEL_TEXT(new_sprite), MODEL_TEXT(active_sprite) });
-    auto& bake = row(panel);
-    button(bake, MODEL_TEXT(render_pose), [this] { renderOutput(false); });
-    button(bake, MODEL_TEXT(bake_sequence), [this] { renderOutput(true); });
   }
 
   void setStatus(const Text& status)
@@ -1202,6 +1359,153 @@ private:
     setStatus(m_model->warnings().empty() ? MODEL_TEXT(imported) : MODEL_TEXT(imported_warnings));
   }
 
+  static std::vector<uint8_t> readFile(const std::string& path,
+                                       std::size_t limit,
+                                       const Text& tooLarge,
+                                       const Text& readFailed,
+                                       const Canceled& canceled)
+  {
+    auto file = base::open_file_with_exception(path, "rb");
+    std::array<uint8_t, 64 * 1024> buffer;
+    std::vector<uint8_t> bytes;
+    for (;;) {
+      if (canceled())
+        return {};
+      const auto count = std::fread(buffer.data(), 1, buffer.size(), file.get());
+      if (count > limit - bytes.size())
+        throw std::runtime_error(tooLarge);
+      bytes.insert(bytes.end(), buffer.data(), buffer.data() + count);
+      if (count < buffer.size()) {
+        if (std::ferror(file.get()))
+          throw std::runtime_error(readFailed);
+        break;
+      }
+    }
+    return bytes;
+  }
+
+  // Swaps in an edited GLB and the settings that go with it as one undo step.
+  void replaceModel(std::shared_ptr<Model> next,
+                    doc::UserData::Properties encoded,
+                    Settings settings,
+                    const Text& label)
+  {
+    next->validate(settings);
+    const auto newId = assetId(encoded);
+    const auto serialized = encodeSettings(settings);
+    auto* document = m_view.document();
+    Tx tx(Tx::LockDoc, document->context(), document, label);
+    setProjectAsset(tx, sprite(), std::move(encoded));
+    setProjectSettings(tx, sprite(), serialized);
+    tx.commit();
+    m_assetId = newId;
+    m_model = std::move(next);
+    m_settings = std::move(settings);
+    m_serialized = serialized;
+    m_time = 0;
+    m_playing = false;
+    m_seenVersion = sprite().version();
+    refresh();
+    requestPreview();
+    document->notifyGeneralUpdate();
+  }
+
+  // Retargets a Mixamo (or other humanoid) FBX motion onto the model and
+  // adds it as a clip, then selects it.
+  void importAnimation()
+  {
+    if (!m_model)
+      return;
+    base::paths selection;
+    if (!show_file_selector(MODEL_TEXT(import_animation),
+                            "",
+                            { "fbx" },
+                            FileSelectorType::Open,
+                            selection) ||
+        selection.empty())
+      return;
+    const auto path = selection.front();
+    const auto fileName = base::get_file_name(path);
+    if (!base::has_file_extension(path, { "fbx" }))
+      throw std::runtime_error(MODEL_TEXT(fbx_only));
+
+    const auto current = m_model;
+    const auto modelName = m_name;
+    const auto clipName = uniqueClipName(*current, base::get_file_title(path));
+    const auto tooLarge = MODEL_TEXT(fbx_too_large);
+    const auto readFailed = MODEL_TEXT(fbx_read_failed);
+    std::shared_ptr<Model> next;
+    doc::UserData::Properties encoded;
+    RetargetReport report;
+    WorkJob job(MODEL_TEXT(import_animation_job),
+                [&](const Canceled& canceled, const auto& progress) {
+                  const auto bytes = readFile(path, kMaxFbxBytes, tooLarge, readFailed, canceled);
+                  if (canceled())
+                    return;
+                  progress(0.1);
+                  const auto motion = readFbxMotion(bytes, canceled);
+                  progress(0.5);
+                  auto glb = addRetargetedClip(current->bytes(), motion, clipName, &report, canceled);
+                  progress(0.7);
+                  next = std::make_shared<Model>(std::move(glb), canceled);
+                  progress(0.9);
+                  if (!canceled())
+                    encoded = encodeAsset(modelName, *next);
+                  progress(1);
+                });
+    try {
+      if (!job.run())
+        return;
+    }
+    catch (const std::exception& ex) {
+      throw std::runtime_error(
+        Strings::easymetric_model_import_animation_failed(fileName, localizedError(ex)));
+    }
+    Settings settings = m_settings;
+    const auto& clips = next->clips();
+    settings.clip = -1;
+    for (std::size_t i = 0; i < clips.size(); ++i)
+      if (clips[i].name == clipName)
+        settings.clip = int(i);
+    if (settings.clip < 0)
+      throw ModelIssue("easymetric_model.issue_the_glb_could_not_be_updated");
+    settings.start = 0;
+    settings.end = clips[settings.clip].duration;
+    settings.turntable = false;
+    replaceModel(std::move(next), std::move(encoded), std::move(settings),
+                 MODEL_TEXT(import_animation_job));
+    setStatus(
+      Strings::easymetric_model_animation_added(clipName, report.matched, report.targetJoints));
+  }
+
+  void removeClip()
+  {
+    if (!m_model || m_settings.clip < 0 || m_settings.clip >= int(m_model->clips().size()))
+      return;
+    const auto clip = m_model->clips()[m_settings.clip];
+    if (ui::Alert::show(Strings::easymetric_model_remove_clip_confirm(clip.name)) != 1)
+      return;
+    const auto current = m_model;
+    const auto modelName = m_name;
+    std::shared_ptr<Model> next;
+    doc::UserData::Properties encoded;
+    WorkJob job(MODEL_TEXT(remove_clip_job), [&](const Canceled& canceled, const auto& progress) {
+      next = std::make_shared<Model>(removeAnimation(current->bytes(), clip.animation), canceled);
+      progress(0.8);
+      if (!canceled())
+        encoded = encodeAsset(modelName, *next);
+      progress(1);
+    });
+    if (!job.run())
+      return;
+    Settings settings = m_settings;
+    settings.clip = -1;
+    settings.start = 0;
+    settings.end = 1000;
+    replaceModel(std::move(next), std::move(encoded), std::move(settings), MODEL_TEXT(remove_clip));
+    setStatus(Strings::easymetric_model_clip_removed(clip.name));
+  }
+
   std::string configDir() const
   {
     ResourceFinder rf(false);
@@ -1304,6 +1608,7 @@ private:
     base::ScopedValue guard(m_refreshing, true);
     m_tools->setVisible(bool(m_model));
     m_output->setVisible(bool(m_model));
+    m_footer->setVisible(bool(m_model));
     m_sidebar->layout();
     m_assetLabel->setText(m_model ? m_name : MODEL_TEXT(no_model));
     if (!m_model) {
@@ -1349,6 +1654,17 @@ private:
     m_holdPositionX->setSelected(m_settings.holdPositionX);
     m_holdPositionY->setSelected(m_settings.holdPositionY);
     m_holdPositionZ->setSelected(m_settings.holdPositionZ);
+    m_removeClip->setEnabled(m_settings.clip >= 0);
+    m_posture->setValue(int(std::round(m_settings.posture)));
+    m_guard->setValue(int(std::round(m_settings.guard)));
+    m_activity->setValue(int(std::round(m_settings.activity)));
+    m_overdrive->setValue(int(std::round(m_settings.speed * 100)));
+    m_armSpace->setValue(int(std::round(m_settings.armSpace)));
+    m_stance->setValue(int(std::round(m_settings.stance)));
+    const bool humanoid = m_model->humanoid();
+    for (auto* slider : { m_posture, m_guard, m_armSpace, m_stance })
+      slider->setEnabled(humanoid);
+    m_tweakNote->setVisible(!humanoid);
     refreshTime();
     refreshKeys();
     m_width.set(float(m_settings.width));
@@ -1629,6 +1945,8 @@ private:
   {
     if (!isVisible())
       return;
+    if (m_scroll)
+      m_scroll->followFocus();
     const bool colorPopupOpen =
       m_outlineColor && (m_outlineColor->isPopupVisible() || m_outlineColor->hasCapture());
     if (m_outlinePopupOpen && !colorPopupOpen)
@@ -1695,12 +2013,16 @@ private:
   std::string m_name, m_serialized;
   doc::ObjectVersion m_seenVersion{};
   Preview* m_preview = nullptr;
-  ui::View* m_scroll = nullptr;
-  ui::VBox *m_tools = nullptr, *m_sidebar = nullptr, *m_output = nullptr;
+  easymetric::ScrollPanel* m_scroll = nullptr;
+  ui::VBox *m_tools = nullptr, *m_sidebar = nullptr, *m_output = nullptr, *m_footer = nullptr;
   std::array<ui::VBox*, 3> m_panels{};
   ui::Label *m_assetLabel = nullptr, *m_status = nullptr, *m_heading = nullptr,
             *m_sequence = nullptr;
-  ui::Slider *m_yaw = nullptr, *m_pitch = nullptr, *m_scrub = nullptr;
+  easymetric::ValueSlider *m_yaw = nullptr, *m_pitch = nullptr, *m_scrub = nullptr;
+  easymetric::ValueSlider *m_posture = nullptr, *m_guard = nullptr, *m_activity = nullptr,
+                          *m_overdrive = nullptr, *m_armSpace = nullptr, *m_stance = nullptr;
+  ui::Label* m_tweakNote = nullptr;
+  ui::Button* m_removeClip = nullptr;
   ui::CheckBox *m_basePivot = nullptr, *m_groundShadow = nullptr, *m_shadesEnabled = nullptr,
                *m_lightEnabled = nullptr, *m_loop = nullptr, *m_fitSequenceOnBake = nullptr,
                *m_outlineEnabled = nullptr, *m_holdPositionX = nullptr,

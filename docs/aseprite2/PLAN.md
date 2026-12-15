@@ -128,6 +128,50 @@ With Loop off, the tag plays once and holds through the range. Outside explicit 
 layer uses its ordinary source mapping unless a legacy open-ended cue applies. A new state
 with the same start replaces the previous one. Overlapping ranges are rejected.
 
+### Pen-first touch input (Arin, 2026-12-15)
+
+On a touch screen with a pen, **pen mode** makes only the pen draw.
+- It turns on when a pen is detected: at startup from Windows' pointer-device list, on device changes, or on the first pen or Wintab pen event. It is remembered in `touch.pen_detected`.
+- It is also on when "Always use pen mode" is set.
+- In pen mode:
+  - fingers never act on the canvas: one finger pans, two fingers pan and pinch-zoom;
+  - finger taps still press buttons, menus, the timeline and panels;
+  - a quick **two-finger tap = Undo**, a **three-finger tap = Redo** (≤ 350 ms, fingers barely moving, not during or right after pen contact, not while dragging or over a dialog).
+- Outside pen mode, touch behaves as before.
+- Settings: Preferences > Tablet > Pen and Touch (`touch.pen_mode_when_detected`, `touch.pen_mode_always`, `touch.two_finger_tap_undo`, `touch.three_finger_tap_redo`), also available to Lua/MCP as `app.preferences.touch.*`.
+- Implementation: `app/ui/touch_input.cpp` + `ui/touch_tap_detector.h`. laf is unchanged.
+
+### Override frame durations (Arin, 2026-12-14)
+
+Layer Properties (opened by double-clicking the layer) has **Frame durations: Override with
+source durations**, off by default. When on, each host frame is played and exported with the
+duration of the source frame the Smart Object shows there, so tag states, Loop/Hold/Fixed and
+ping-pong all carry their source timing. If several Smart Objects override, the topmost
+visible one with a cel in that frame decides. Hidden ones, ones with no cel there, and ones with
+a missing source do not decide. The host's stored durations are never changed: saving
+`.aseprite` keeps them, and turning the toggle off restores host timing.
+
+It applies to playback (main editor and Preview) and to exports: GIF/WebP/FLI frame delays, the
+sprite sheet JSON `duration`, and `{duration}` in filenames. Persisted as
+`smart_object.override_durations` in the layer's user data. It is undoable, cloned with the
+layer, and exposed to Lua/MCP as `layer.smartObjectOverrideDurations`. Resolver:
+`doc::LayerSmartObject::frameDuration(sprite, frame)`. File saves snapshot it on the UI thread
+(`FileOp::frameDuration`) because the writers run in a background thread.
+
+**Per-frame exception: "Keep this duration".** Frame Properties (double-click a frame number)
+shows, for the selected frames, **Smart Object timing** (`500 ms from "<layer>"`, a range, or
+None), a **Keep this duration (override the Smart Object)** checkbox, and **Plays for**, which
+updates live as the duration or the checkbox changes. A kept frame plays and exports with its own
+duration even while a Smart Object overrides. The rows show only when a Smart Object decides one
+of the selected frames, or one of them is already kept. Changing the checkbox sets or clears it
+on every selected frame; leaving it alone keeps a mixed selection mixed. Stored in the sprite's
+user data as `smart_object.keep_durations` (a vector of 0-based frame numbers). The flag follows
+its frame: inserting or removing frames shifts it, a removed frame takes it along (restored on
+undo), a copied frame copies it, and moving/reversing frames moves it. Lua/MCP:
+`frame.keepSmartObjectDuration` (get/set, undoable) and `frame.playDuration` (read-only,
+seconds, the effective duration). The timeline tooltip, tag/selection totals and the status
+bar show effective durations too.
+
 Choose Transform frame in Layer Properties to edit angle, X/Y scale and flips for that
 frame without selecting timeline cels. In the main editor with the Move tool, drag the top
 handle to rotate, the bottom-right handle to scale uniformly, or the cel body to reposition.

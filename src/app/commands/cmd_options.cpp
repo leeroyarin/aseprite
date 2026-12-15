@@ -38,6 +38,7 @@
 #include "app/ui/sampling_selector.h"
 #include "app/ui/separator_in_view.h"
 #include "app/ui/skin/skin_theme.h"
+#include "app/ui/touch_input.h"
 #include "base/convert_to.h"
 #include "base/fs.h"
 #include "base/string.h"
@@ -1008,8 +1009,8 @@ public:
       m_pref.tablet.api(tabletStr);
       m_pref.experimental.loadWintabDriver(wintabState);
 
-      manager()->display()->nativeWindow()->setInterpretOneFingerGestureAsMouseMovement(
-        oneFingerAsMouseMovement()->isSelected());
+      // One finger as mouse movement (off in pen mode).
+      TouchInput::applyPreferences();
 
       os::TabletOptions options;
       options.api = tabletAPI;

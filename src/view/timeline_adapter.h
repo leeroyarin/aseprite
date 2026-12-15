@@ -8,6 +8,7 @@
 #define VIEW_TIMELINE_ADAPTER_H_INCLUDED
 #pragma once
 
+#include "doc/layer_smart_object.h"
 #include "doc/sprite.h"
 #include "doc/tag.h"
 #include "view/frames.h"
@@ -50,7 +51,11 @@ class FullSpriteTimelineAdapter : public TimelineAdapter {
 public:
   FullSpriteTimelineAdapter(doc::Sprite* sprite) : m_sprite(sprite) {}
   col_t totalFrames() const override { return col_t(m_sprite->totalFrames()); }
-  int frameDuration(col_t frame) const override { return m_sprite->frameDuration(frame); }
+  // Duration it plays/exports with (a Smart Object may override it).
+  int frameDuration(col_t frame) const override
+  {
+    return doc::LayerSmartObject::frameDuration(m_sprite, doc::frame_t(frame));
+  }
   fr_t toRealFrame(col_t frame) const override { return fr_t(frame); }
   col_t toColFrame(fr_t frame) const override { return col_t(frame); }
   bool isViewingTag(doc::Tag*) const override { return false; }
@@ -66,7 +71,7 @@ public:
   col_t totalFrames() const override { return col_t(m_tag->frames()); }
   int frameDuration(col_t frame) const override
   {
-    return m_sprite->frameDuration(doc::frame_t(toRealFrame(frame)));
+    return doc::LayerSmartObject::frameDuration(m_sprite, doc::frame_t(toRealFrame(frame)));
   }
   fr_t toRealFrame(col_t frame) const override { return fr_t(frame + m_tag->fromFrame()); }
   col_t toColFrame(fr_t frame) const override

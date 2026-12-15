@@ -60,7 +60,7 @@ for ($i = 0; $i -lt 4; $i++) {
     $g.DrawImage($frames[$i], $x, $y, $cardW, $cardH)
 }
 
-$outPath = 'I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments\Grand Piano - Rarity Preview.png'
+$outPath = 'I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Grand Piano\Previews\Grand Piano - Rarity Preview.png'
 $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
 
 $f1.Dispose(); $f2.Dispose(); $f3.Dispose(); $f4.Dispose()

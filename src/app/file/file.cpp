@@ -36,6 +36,7 @@
 #include "dio/detect_format.h"
 #include "doc/algorithm/resize_image.h"
 #include "doc/doc.h"
+#include "doc/layer_smart_object.h"
 #include "fmt/format.h"
 #include "render/quantization.h"
 #include "render/render.h"
@@ -58,7 +59,8 @@ using namespace base;
 class FileOp::FileAbstractImageImpl : public FileAbstractImage {
 public:
   FileAbstractImageImpl(FileOp* fop)
-    : m_doc(fop->document())
+    : m_fop(fop)
+    , m_doc(fop->document())
     , m_sprite(m_doc->sprite())
     , m_spec(m_sprite->spec())
     , m_supportAnimation(fop->fileFormat()->support(FILE_SUPPORT_FRAMES))
@@ -114,7 +116,7 @@ public:
 
   int frames() const override { return m_sprite->totalFrames(); }
 
-  int frameDuration(doc::frame_t frame) const override { return m_sprite->frameDuration(frame); }
+  int frameDuration(doc::frame_t frame) const override { return m_fop->frameDuration(frame); }
 
   const doc::Palette* palette(doc::frame_t frame) const override
   {
@@ -176,6 +178,7 @@ public:
 private:
   bool needResize() const { return (m_scale != gfx::PointF(1.0, 1.0)); }
 
+  const FileOp* m_fop;
   const Doc* m_doc;
   const doc::Sprite* m_sprite;
   doc::ImageSpec m_spec;
@@ -534,6 +537,16 @@ FileOp* FileOp::createSaveDocumentOperation(const Context* context,
   // Get the format through the extension of the filename
   fop->m_format = FileFormatsManager::instance()->getFileFormat(
     dio::detect_format_by_file_extension(filename));
+
+  // Frame durations to write, Smart Object overrides included. Taken
+  // here (UI thread) because resolving them can load a Smart Object's
+  // source, and the save itself runs in a background thread.
+  if (const doc::Sprite* spr = fop->m_document ? fop->m_document->sprite() : nullptr) {
+    fop->m_frameDurations.resize(spr->totalFrames());
+    for (doc::frame_t frame = 0; frame < spr->totalFrames(); ++frame)
+      fop->m_frameDurations[frame] = doc::LayerSmartObject::frameDuration(spr, frame);
+  }
+
   if (!fop->m_format || !fop->m_format->support(FILE_SUPPORT_SAVE)) {
     fop->setError("%s can't save \"%s\" file (\"%s\")\n",
                   get_app_name(),
@@ -643,7 +656,7 @@ FileOp* FileOp::createSaveDocumentOperation(const Context* context,
     bool durationLessThan20 = false;
     bool milisecPrecision = false;
     for (int i = 0; i < sprite->totalFrames(); ++i) {
-      int frameDuration = sprite->frameDuration(i);
+      int frameDuration = fop->frameDuration(i);
       if (frameDuration < 20)
         durationLessThan20 = true;
       if (frameDuration % 10)
@@ -725,7 +738,7 @@ FileOp* FileOp::createSaveDocumentOperation(const Context* context,
         .outerTagName(outerTag ? outerTag->name() : "")
         .frame(outputFrame)
         .tagFrame(innerTag ? frame - innerTag->fromFrame() : outputFrame)
-        .duration(sprite->frameDuration(frame));
+        .duration(fop->frameDuration(frame));
 
       fop->m_seq.filename_list.push_back(filename_formatter(fn_format, fnInfo));
 
@@ -1441,6 +1454,15 @@ bool FileOp::isDone() const
     done = m_done;
   }
   return done;
+}
+
+int FileOp::frameDuration(doc::frame_t frame) const
+{
+  if (frame >= 0 && frame < doc::frame_t(m_frameDurations.size()))
+    return m_frameDurations[frame];
+  if (m_document && m_document->sprite())
+    return m_document->sprite()->frameDuration(frame);
+  return 100;
 }
 
 bool FileOp::isStop() const

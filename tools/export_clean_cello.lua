@@ -1,4 +1,4 @@
-local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments\Cello.aseprite]])
+local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Cello\Cello.aseprite]])
 if not spr then return end
 
 -- Layer 1 is green background (Layer 3 in Aseprite list)

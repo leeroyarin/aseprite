@@ -475,6 +475,17 @@ Settings decodeSettings(const std::string& source)
     s.holdPositionZ = boolean(json["holdPositionZ"]);
   if (obj.count("fitSequenceOnBake"))
     s.fitSequenceOnBake = boolean(json["fitSequenceOnBake"]);
+  // Pose tweaks (2026-12-08); older projects have none.
+  if (obj.count("posture"))
+    s.posture = number(json["posture"]);
+  if (obj.count("guard"))
+    s.guard = number(json["guard"]);
+  if (obj.count("armSpace"))
+    s.armSpace = number(json["armSpace"]);
+  if (obj.count("stance"))
+    s.stance = number(json["stance"]);
+  if (obj.count("activity"))
+    s.activity = number(json["activity"]);
   s.position = decodeKeys(json["position"]);
   s.rotation = decodeKeys(json["rotation"]);
   s.scale = decodeKeys(json["scale"]);
@@ -518,6 +529,11 @@ std::string encodeSettings(const Settings& s)
                             { "holdPositionY",        s.holdPositionY                   },
                             { "holdPositionZ",        s.holdPositionZ                   },
                             { "fitSequenceOnBake",    s.fitSequenceOnBake               },
+                            { "posture",              s.posture                         },
+                            { "guard",                s.guard                           },
+                            { "armSpace",             s.armSpace                        },
+                            { "stance",               s.stance                          },
+                            { "activity",             s.activity                        },
                             { "position",             encodeKeys(s.position)            },
                             { "rotation",             encodeKeys(s.rotation)            },
                             { "scale",                encodeKeys(s.scale)               }

@@ -613,7 +613,8 @@ function Apply-LegendaryGoldInlay($bmp) {
     }
 }
 
-$outDirWorking = "I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments"
+$outDirWorking = "I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Grand Piano"
+New-Item -ItemType Directory -Force -Path "$outDirWorking\Variations","$outDirWorking\Previews" | Out-Null
 $localOutDir = "C:\Users\leero\Source\Repos\aseprite2\ref_instruments\grand_piano"
 New-Item -ItemType Directory -Force -Path $localOutDir | Out-Null
 
@@ -783,7 +784,7 @@ foreach ($v in $variations) {
 
     $id = $v.Id
     $bmp.Save("$localOutDir\GrandPiano_Var$id.png", [System.Drawing.Imaging.ImageFormat]::Png)
-    $bmp.Save("$outDirWorking\Grand Piano - Variation $id ($($v.Rarity) $($v.VarIdx)).png", [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Save("$outDirWorking\Variations\Grand Piano - Variation $id ($($v.Rarity) $($v.VarIdx)).png", [System.Drawing.Imaging.ImageFormat]::Png)
 
     if ($v.VarIdx -eq 1) {
         $rNum = $v.RarityIdx
@@ -804,7 +805,7 @@ foreach ($v in $variations) {
                 }
             }
         }
-        $p4.Save("$outDirWorking\Grand Piano-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
+        $p4.Save("$outDirWorking\Previews\Grand Piano-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
         $p4.Save("$localOutDir\Grand Piano-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
         $p4.Dispose()
     }
@@ -894,14 +895,14 @@ for ($r = 0; $r -lt 4; $r++) {
 
     $gr.Dispose()
     $rName = $variations[$r * 4].Rarity
-    $rStrip.Save("$outDirWorking\Grand Piano - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
+    $rStrip.Save("$outDirWorking\Previews\Grand Piano - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
     $rStrip.Save("$localOutDir\Grand Piano - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
     $rStrip.Dispose()
     $brushR.Dispose(); $brushBg.Dispose(); $penBorder.Dispose()
 }
 
 $g.Dispose()
-$sheet.Save("$outDirWorking\Grand Piano - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
+$sheet.Save("$outDirWorking\Previews\Grand Piano - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
 $sheet.Save("$localOutDir\Grand Piano - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
 $sheet.Dispose()
 

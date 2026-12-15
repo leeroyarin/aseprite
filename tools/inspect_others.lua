@@ -1,7 +1,7 @@
-local dir = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Music Store/Export/Instruments/"
+local dir = "I:/Shared drives/Pitch Quest Shared Drive/Working Files/Instruments/"
 local out = io.open("c:/Users/leero/Source/Repos/aseprite2/tools/inspect_out2.txt", "w")
 
-local files = { "Trumphet.aseprite", "Saxophone.aseprite", "Double Bass.aseprite" }
+local files = { "Trumpet/Trumphet.aseprite", "Saxophone/Saxophone.aseprite", "Double Bass/Double Bass.aseprite" }
 for _, name in ipairs(files) do
   local spr = app.open(dir .. name)
   if spr then

@@ -1,4 +1,4 @@
-local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments\Grand Piano.aseprite]])
+local spr = app.open([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Grand Piano\Grand Piano.aseprite]])
 if not spr then
     print("FAILED TO OPEN Grand Piano.aseprite")
     return

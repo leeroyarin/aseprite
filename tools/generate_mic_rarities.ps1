@@ -277,10 +277,10 @@ function Apply-GoldAccents([System.Drawing.Bitmap]$b, [int]$cx, [bool]$goldPinst
     }
 }
 
-$outDirWorking = "i:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments"
+$outDirWorking = "i:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Mic"
 $localOutDir = "C:\Users\leero\Source\Repos\aseprite2\ref_instruments\mic"
 New-Item -ItemType Directory -Force -Path $localOutDir | Out-Null
-New-Item -ItemType Directory -Force -Path $outDirWorking | Out-Null
+New-Item -ItemType Directory -Force -Path "$outDirWorking\Variations","$outDirWorking\Previews" | Out-Null
 
 $generatedBitmaps = @()
 
@@ -350,7 +350,7 @@ foreach ($v in $variations) {
 
     $id = $v.Id
     $bmp.Save("$localOutDir\Mic_Var$id.png", [System.Drawing.Imaging.ImageFormat]::Png)
-    $bmp.Save("$outDirWorking\Mic - Variation $id ($($v.Rarity) $($v.VarIdx)).png", [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Save("$outDirWorking\Variations\Mic - Variation $id ($($v.Rarity) $($v.VarIdx)).png", [System.Drawing.Imaging.ImageFormat]::Png)
 
     # Save representative tier PNGs
     if ($v.VarIdx -eq 1) {
@@ -372,7 +372,7 @@ foreach ($v in $variations) {
                 }
             }
         }
-        $p4.Save("$outDirWorking\Mic-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
+        $p4.Save("$outDirWorking\Previews\Mic-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
         $p4.Save("$localOutDir\Mic-Preview$rNum.png", [System.Drawing.Imaging.ImageFormat]::Png)
         $p4.Dispose()
     }
@@ -459,13 +459,13 @@ for ($r = 0; $r -lt 4; $r++) {
     }
     $gr.Dispose()
     $rName = $variations[$r * 4].Rarity
-    $rStrip.Save("$outDirWorking\Mic - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
+    $rStrip.Save("$outDirWorking\Previews\Mic - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
     $rStrip.Save("$localOutDir\Mic - $rName Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
     $rStrip.Dispose()
 }
 
 $g.Dispose()
-$sheet.Save("$outDirWorking\Mic - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
+$sheet.Save("$outDirWorking\Previews\Mic - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
 $sheet.Save("$localOutDir\Mic - All 16 Variations Preview.png", [System.Drawing.Imaging.ImageFormat]::Png)
 $sheet.Dispose()
 

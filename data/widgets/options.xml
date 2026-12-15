@@ -685,6 +685,21 @@
               <link text="(#4539)" for="set_cursor_fix" url="https://github.com/aseprite/aseprite/issues/4539" />
             </hbox>
           </vbox>
+          <separator text="@.touch_pen" horizontal="true" />
+          <check id="touch_pen_mode_when_detected"
+                 text="@.touch_pen_mode_when_detected"
+                 tooltip="@.touch_pen_mode_tooltip"
+                 pref="touch.pen_mode_when_detected" />
+          <check id="touch_pen_mode_always"
+                 text="@.touch_pen_mode_always"
+                 tooltip="@.touch_pen_mode_tooltip"
+                 pref="touch.pen_mode_always" />
+          <check id="touch_two_finger_tap_undo"
+                 text="@.touch_two_finger_tap_undo"
+                 pref="touch.two_finger_tap_undo" />
+          <check id="touch_three_finger_tap_redo"
+                 text="@.touch_three_finger_tap_redo"
+                 pref="touch.three_finger_tap_redo" />
         </vbox>
 
         <!-- File Explorer -->

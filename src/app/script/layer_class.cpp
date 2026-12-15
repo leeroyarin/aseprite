@@ -543,6 +543,31 @@ int Layer_set_smartObjectAnimationStates(lua_State* L)
   return 0;
 }
 
+int Layer_get_smartObjectOverrideDurations(lua_State* L)
+{
+  auto layer = get_docobj<Layer>(L, 1);
+  if (!layer->isSmartObject())
+    return lua_pushnil(L), 1;
+  lua_pushboolean(L, static_cast<LayerSmartObject*>(layer)->overrideFrameDurations());
+  return 1;
+}
+
+int Layer_set_smartObjectOverrideDurations(lua_State* L)
+{
+  auto layer = get_docobj<Layer>(L, 1);
+  if (!layer->isSmartObject() || !layer->isEditable())
+    return luaL_error(L, "An editable Smart Object is required");
+  const bool state = lua_toboolean(L, 2);
+  auto data = layer->userData();
+  data.properties("smart_object")["override_durations"] = state;
+  auto doc = static_cast<app::Doc*>(layer->sprite()->document());
+  Tx tx(doc);
+  tx(new cmd::SetUserData(layer, data, doc));
+  tx.commit();
+  notify_layer_update(layer);
+  return 0;
+}
+
 int Layer_get_smartObjectTimelineMapping(lua_State* L)
 {
   auto layer = get_docobj<Layer>(L, 1);
@@ -1160,6 +1185,7 @@ const Property Layer_properties[] = {
   { "flipV",            Layer_get_flipV,                Layer_set_flipV                },
   { "pivot",            Layer_get_pivot,                Layer_set_pivot                },
   { "smartObjectAnimationStates", Layer_get_smartObjectAnimationStates, Layer_set_smartObjectAnimationStates },
+  { "smartObjectOverrideDurations", Layer_get_smartObjectOverrideDurations, Layer_set_smartObjectOverrideDurations },
   { "smartObjectTimelineMapping", Layer_get_smartObjectTimelineMapping, Layer_set_smartObjectTimelineMapping },
   { "timelineMapping",  Layer_get_timelineMapping,      Layer_set_timelineMapping      },
   { "linkedFrameCount", Layer_get_linkedFrameCount,     nullptr                        },

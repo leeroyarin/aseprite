@@ -27,5 +27,5 @@ local function inspect(path, name)
     spr:close()
 end
 
-inspect([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments\Cello.aseprite]], "Cello")
-inspect([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Music Store\Export\Instruments\Violine.aseprite]], "Violine")
+inspect([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Cello\Cello.aseprite]], "Cello")
+inspect([[I:\Shared drives\Pitch Quest Shared Drive\Working Files\Instruments\Violin\Violine.aseprite]], "Violine")
