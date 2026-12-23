@@ -122,6 +122,8 @@
         <combobox id="data_format">
           <listitem text="@.json_data_hash" value="0" />
           <listitem text="@.json_data_array" value="1" />
+          <listitem text="@.json_data_character" value="2" />
+          <listitem text="@.json_data_effect" value="3" />
         </combobox>
         <label text="@.meta" />
         <check id="list_layers" text="@.meta_layers" />
@@ -130,11 +132,27 @@
       </hbox>
 
       <hbox />
+      <hbox id="character_meta" cell_hspan="3" cell_align="horizontal">
+        <label text="@.character_name" for="character_name" />
+        <entry id="character_name" maxsize="256" maxwidth="160" expansive="true"
+               tooltip="@.character_name_tooltip" />
+        <label id="effect_name_label" text="@.effect_name" for="effect_name" />
+        <entry id="effect_name" maxsize="256" maxwidth="120" expansive="true"
+               tooltip="@.effect_name_tooltip" />
+        <label id="pivot_label" text="@.pivot" />
+        <expr id="pivot_x" text="0" tooltip="@.pivot_tooltip" />
+        <expr id="pivot_y" text="0" tooltip="@.pivot_tooltip" />
+        <label id="center_label" text="@.center" />
+        <expr id="center_x" text="0" tooltip="@.center_tooltip" />
+        <expr id="center_y" text="0" tooltip="@.center_tooltip" />
+      </hbox>
+
+      <hbox />
       <grid id="data_formats_placeholder" columns="3" cell_hspan="3" cell_align="horizontal">
-        <label text="@.data_filename_format" for="data_filename_format" />
+        <label id="data_filename_format_label" text="@.data_filename_format" for="data_filename_format" />
         <entry id="data_filename_format" maxsize="1024" maxwidth="256" cell_align="horizontal"
                tooltip="@.data_filename_format_tooltip" />
-        <link text="(?)" url="https://www.aseprite.org/docs/cli/#filename-format" />
+        <link id="data_filename_format_help" text="(?)" url="https://www.aseprite.org/docs/cli/#filename-format" />
 
         <label text="@.data_tagname_format" for="data_tagname_format" />
         <entry id="data_tagname_format" maxsize="1024" maxwidth="256" cell_align="horizontal"

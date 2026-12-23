@@ -202,6 +202,10 @@ int CliProcessor::process(Context* ctx)
               format = SpriteSheetDataFormat::JsonHash;
             else if (value.value() == "json-array")
               format = SpriteSheetDataFormat::JsonArray;
+            else if (value.value() == "character-json")
+              format = SpriteSheetDataFormat::CharacterJson;
+            else if (value.value() == "effect-json")
+              format = SpriteSheetDataFormat::EffectJson;
 
             m_exporter->setDataFormat(format);
           }

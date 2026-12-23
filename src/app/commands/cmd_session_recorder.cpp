@@ -86,7 +86,10 @@ protected:
       win.closeWindow(ok);
     });
     cancel->Click.connect([&] { win.closeWindow(cancel); });
-    entry->requestFocus();
+    // Enter saves the note (Save catches Enter), Esc cancels; the focus
+    // starts in the text field.
+    ok->setFocusMagnet(true);
+    win.Open.connect([entry] { entry->requestFocus(); });
     win.remapWindow();
     win.centerWindow();
     win.openWindowInForeground();

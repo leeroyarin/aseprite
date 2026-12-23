@@ -406,6 +406,9 @@ target_sources(app-lib PRIVATE
   commands/cmd_duplicate_view.cpp
   commands/cmd_enter_license.cpp
   commands/cmd_exit.cpp
+  commands/cmd_export_character_animation.cpp
+  commands/cmd_export_special_effect.cpp
+  commands/cmd_merge_effects.cpp
   commands/cmd_export_sprite_sheet.cpp
   commands/cmd_eyedropper.cpp
   commands/cmd_fill_and_stroke.cpp
@@ -487,6 +490,7 @@ target_sources(app-lib PRIVATE
   commands/cmd_scroll_center.cpp
   commands/cmd_select_palette.cpp
   commands/cmd_select_tile.cpp
+  commands/cmd_separate_panel.cpp
   commands/cmd_set_color_selector.cpp
   commands/cmd_set_ink_type.cpp
   commands/cmd_set_loop_section.cpp
@@ -635,6 +639,7 @@ target_sources(app-lib PRIVATE
   ui/dithering_selector.cpp
   ui/doc_view.cpp
   ui/dock.cpp
+  ui/floating_panels.cpp
   ui/drop_down_button.cpp
   ui/dynamics_popup.cpp
   ui/editor/brush_preview.cpp

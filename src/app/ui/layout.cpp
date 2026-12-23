@@ -14,6 +14,7 @@
 #include "app/ui/color_bar.h"
 #include "app/ui/context_bar.h"
 #include "app/ui/dock.h"
+#include "app/ui/floating_panels.h"
 #include "app/ui/main_window.h"
 #include "app/ui/status_bar.h"
 #include "app/ui/timeline/timeline.h"
@@ -128,6 +129,15 @@ static void load_dock_layout(const XMLElement* elem, Dock* dock)
   else if (elemName == "dock") {
     subdock = dock->subdock(side);
   }
+
+  // A panel in its own window keeps floating: its placeholder takes
+  // its place in the dock.
+  if (widget && !subdock) {
+    if (auto* floating = win->floatingPanels(); floating && floating->isFloating(widget))
+      widget = floating->slot(elemName);
+  }
+  if (!widget && !subdock)
+    return; // Unknown element
 
   if (subdock) {
     const auto* childElem = elem->FirstChildElement();

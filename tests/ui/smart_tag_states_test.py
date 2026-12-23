@@ -38,17 +38,15 @@ app.command.PlaceSmartObject{filename=%s,ui=false}
         if "no result" not in str(error):
             raise
     t.wait_for(lambda: t.find(text="Apply states"))
-    entry = next(w for w in t.find(cls="ui::Entry") if w["id"] == "sm_states")
-    x,y,w,h = entry["rect"]
-    t.click(x+w//2,y+h//2)
+    # By widget: dialogs can be in their own native windows (multiple windows mode).
+    t.click_widget(cls="ui::Entry", wid="sm_states")
     t.type("1=Idle;2=Attack")
     t.click_widget(text="Apply states")
     t.sleep(300)
     t.lua('assert(app.activeLayer.smartObjectAnimationStates == "1=Idle;2=Attack", app.activeLayer.smartObjectAnimationStates)')
     print("PASS Layer Properties applies tag cues")
-    entry = next(w for w in t.find(cls="ui::Entry") if w["id"] == "sm_states")
-    x,y,w,h = entry["rect"]
-    t.click(x+w//2,y+h//2)
+    # By widget: dialogs can be in their own native windows (multiple windows mode).
+    t.click_widget(cls="ui::Entry", wid="sm_states")
     t.key("a", mods="ctrl")
     t.type("1=Missing")
     t.click_widget(text="Apply states")
@@ -60,8 +58,8 @@ app.command.PlaceSmartObject{filename=%s,ui=false}
         return next(w for w in t.find(cls=cls) if w["id"] == widget_id)
 
     def enter(widget_id, cls, value):
-        x, y, w, h = widget(widget_id, cls)["rect"]
-        t.click(x+w//2, y+h//2)
+        widget(widget_id, cls)
+        t.click_widget(cls=cls, wid=widget_id)
         t.key("a", mods="ctrl")
         t.type(value)
 

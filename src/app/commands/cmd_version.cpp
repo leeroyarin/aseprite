@@ -74,10 +74,21 @@ public:
       m_confirmed = false;
       closeWindow(&m_cancelBtn);
     });
+
+    // Enter confirms the note (OK catches Enter), Esc cancels.
+    m_okBtn.setFocusMagnet(true);
   }
 
   bool isConfirmed() const { return m_confirmed; }
   std::string note() const { return m_entry.text(); }
+
+protected:
+  void onOpen(ui::Event& ev) override
+  {
+    ui::Window::onOpen(ev);
+    // Type the note right away (the OK magnet would take the focus).
+    m_entry.requestFocus();
+  }
 
 private:
   ui::VBox m_box;

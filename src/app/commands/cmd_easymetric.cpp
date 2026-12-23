@@ -10302,6 +10302,13 @@ public:
     btnRow->addChild(cancelBtn);
     box->addChild(btnRow);
 
+    // Enter = Create, Esc = Cancel; the name can be typed right away.
+    okBtn->setFocusMagnet(true);
+    win.Open.connect([nameE] {
+      nameE->requestFocus();
+      nameE->selectAllText();
+    });
+
     int blk[3] = { 1, 1, 1 }, org[3] = { 0, 0, 0 };
     bool fits = true;
     auto compute = [&] {
@@ -10615,6 +10622,12 @@ public:
       win.closeWindow(okBtn);
     });
     cancelBtn->Click.connect([&] { win.closeWindow(cancelBtn); });
+    // Enter = Create, Esc = Cancel; typing starts in the first field.
+    okBtn->setFocusMagnet(true);
+    win.Open.connect([&blockE] {
+      blockE[0]->requestFocus();
+      blockE[0]->selectAllText();
+    });
     win.remapWindow();
     win.centerWindow();
     win.openWindowInForeground();

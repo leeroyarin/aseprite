@@ -1,4 +1,222 @@
-## 2026-12-15 — Pen-first touch input: fingers don't draw, 2-finger tap = Undo, 3-finger tap = Redo (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+## 2026-12-23 — Merge Effects replaces Merge Character Effects (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin: "The merge should have been for multiple effects … when merging the multiple effects the character was supposed to be added to the list since different effect will have different characters". Arin chose "Effects list" as the output and "Replace" for the old merge. The export's Pivot = the character's base pivot and Center = the effect's transform point, which already matched.
+- New `src/app/commands/cmd_merge_effects.cpp` + `data/widgets/merge_effects.xml` (command `MergeEffects`, File > Export > **Merge Effects...**).
+  - Reads effect JSONs (or merged ones) and writes `{ effects: [ { name, animation_center, image, size, character[], states } ], sources }`.
+  - The same effect name gives one effect; each export appends its characters (the same character is replaced; offset = pivot − the effect's center).
+  - Different frames in a later export: first kept, warning.
+  - Dialog: effects list + Result preview + output; prefs `merge_effects.{effects,output}`.
+- Removed `cmd_merge_character_effects.cpp`, `merge_character_effects.xml`, its strings / pref section / menu item / test.
+  - `en.ini` `[merge_effects]`, `[commands] MergeEffects`, `[main_menu] file_merge_effects`; `pref.xml`, `gui.xml`, `commands_list.h`, `CMakeLists.txt` updated.
+- Tests:
+  - new `tests/scripts/merge_effects.lua` **OK**: grouping, replaced character, offsets, relative images, re-merge of a merged file, another center, other frames, a non-effect file, key order;
+  - `export_effect_json.lua`, `export_character_json.lua` **OK**;
+  - `tests/ui/export_effect_test.py` (merge part rewritten) **21/21**;
+  - `export_character_json_test.py` **24/24**.
+- Arin's two real `Beat_Minor_Notes` exports (Minnie Second) merged into the scratchpad: one effect, Minnie, plus the "other frames" warning (42 vs 105 frames).
+- PLAN.md "Special effects" section updated.
+- Installed (the exe hash matches the build). The stale `data/widgets/merge_character_effects.xml` was removed from the install folder, because the installer does not prune.
+- `graphify update .` was **not** run: `graphify` is no longer on PATH in this shell. Run it when it is.
+
+## 2026-12-19 — Effect JSON: `character` array of { name, animation_pivot, offset }; `states` instead of base/variant (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin: an effect is made for one character at a time. Several of those exports are combined later by Arin's own script (e.g. Houdini). In the effect JSON, `character` is therefore an array, and each entry has the character's name, pivot and offset.
+- `doc_exporter.cpp`: the effect header is now `name`, `animation_center`, then `character: [ { name, animation_pivot, offset = pivot − center } ]`.
+- `cmd_export_sprite_sheet.cpp` `updateDataFields`: Pivot is shown for Effect too (it is the character's point).
+- `en.ini`: `pivot_tooltip` explains both uses.
+- `cmd_merge_character_effects.cpp`: the "for another character" note reads the array, and still accepts an older string.
+- Tests updated: `export_effect_json.lua` checks the array, pivot and offset; `export_effect_test.py` types the pivot and checks the entry.
+- **Effects have states, not base/persona/variant (Arin, same day).**
+  - New `DocExporter::createEffectDataFile`: each tag is a state `{ state_name, animations }`, in timeline order, with same names merged. Untagged frames form `Default`; a one-tag export has only that state. Filenames are `<state>-<i>`.
+  - `createCharacterDataFile` is character-only again.
+  - Merge: `AnimPath::isState()` (`b = -1`). A state matches the first character variant with its name, else the first variant of a base with that name. The merged entry key is `effect_state`; older nested effect files keep `effect_animation`.
+  - Tests updated: `export_effect_json.lua` (Start/Loop/Flash/End/Default, one-tag export), `merge_character_effects.lua` (state matching), `export_effect_test.py`.
+- **Toolchain change (2026-12-19):** Visual Studio 2022 Community had been uninstalled (around 2026-12-18; `vswhere` found nothing). With Arin's OK, **Visual Studio 2022 Build Tools 17.14** was installed with winget (C++ workload, MSVC 14.44.35207 — the same version — and Windows SDK 10.0.26100).
+  - `build/CMakeCache.txt` and `build/CMakeFiles/4.2.3/CMake*Compiler.cmake` were retargeted by text replace: `…/2022/Community` → `C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools`, and SDK `10.0.19041.0` → `10.0.26100.0` (mt, rc, OpenGL32.lib). Backups are in the session scratchpad.
+  - `tools/aseprite2-build.ps1` finds the Build Tools through vswhere unchanged. A full rebuild (1398 steps) succeeded.
+- **Verified:**
+  - `export_character_json.lua`, `export_effect_json.lua`, `merge_character_effects.lua` **OK**;
+  - `export_effect_test.py` **19/19**, `export_character_json_test.py` **24/24**;
+  - regression: floating_panels 34/34, smart_override_durations 23/23, save_version_enter 4/4;
+  - JSON Hash output is identical to the previous installed build.
+- **Installed** 2026-12-19 (exe identical to `build/bin`). graphify updated.
+
+## 2026-12-16 (later) — Export Special Effect + Merge Character Effects (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin: the center is for special effects only. The character keeps the pivot. Effects need their own export, and a merge step picks which effect goes on which character animation. The contract is in PLAN.md ("Special effects: Effect JSON and Merge Character Effects").
+
+**Code:**
+- `SpriteSheetDataFormat::EffectJson` (= 3, appended). Parse, Lua `EFFECT_JSON`, CLI `effect-json`.
+- `doc_exporter.cpp` `createCharacterDataFile` writes the `effect` header (name, character, animation_center) when the format is EffectJson. The body is the same code.
+  - Character JSON no longer writes `animation_center`.
+  - New `default_effect_name()`, `setEffectName()`.
+- Export dialog: an `effect_name` entry plus ids `effect_name_label`, `pivot_label`, `center_label`.
+  - `updateDataFields` shows Effect and Center for Effect, Pivot for Character.
+  - Param and pref `effectName` / `sprite_sheet.effect_name`.
+- New `cmd_export_special_effect.cpp`: the ExportCharacterAnimation pattern, with format EffectJson and title from `export_sprite_sheet.effect_title`.
+- New `cmd_merge_character_effects.cpp` + `data/widgets/merge_character_effects.xml`:
+  - json11 parse, `auto_match`, `merge_character_effects()`, and an ordered `write_json`;
+  - the dialog with FilenameFields, an effects listbox, and match rows (HBox Label + ComboBox) in a view.
+  - Global pref section `merge_character_effects` (character / effects `;`-joined / output).
+- Menus: File > Export gets Export S&pecial Effect and &Merge Character Effects... after Export Character Animation.
+
+**Tests:**
+- New `tests/scripts/export_effect_json.lua` **OK**.
+- New `tests/scripts/merge_character_effects.lua` **OK**: matches, offsets, a no-persona effect on the first persona, unmatched skipped, relative image paths, key order.
+- `export_character_json.lua` **OK** (no center in Character).
+- New `tests/ui/export_effect_test.py` **19/19**: the menus, field visibility, remembered center, merge rows, a changed match, the merged output.
+- `export_character_json_test.py` **24/24**.
+- CLI `--format effect-json` OK. JSON Hash output is identical to the installed build.
+- Harness note: a combobox's text is on its `ui::ComboBoxEntry` child; click `ui::ComboBoxButton` to open it. `t.lua()` returns printed output, not the return value.
+
+**Installed** 2026-12-16 with `tools\install-aseprite2.ps1` (exe identical to `build/bin`).
+
+## 2026-12-16 — Character JSON: persona level for every base when playable (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin: if any base has personas, every base gets the persona level. A base without personas gets a `Default` persona, and its variants go inside that.
+- `doc_exporter.cpp` `createCharacterDataFile`: after merging, when `playable` is true, each base's own `variants` move into its `Default` persona; variants with the same name merge. A base that has both, from merged same-named tags, folds into that persona too.
+- Filenames are unchanged: a Default persona still labels its Default variant with the base name (`Hit-0`).
+- When the character is not playable, the output is unchanged.
+- The JSON key `character.playable` is renamed **`character.isPlayable`** (Arin).
+- `tests/scripts/export_character_json.lua` **OK**: `Hit` in the playable sprite is now `persona: [Default → Light, Default]`, and the Hit-only export has no persona. `tests/ui/export_character_json_test.py` **24/24**. PLAN.md updated.
+
+## 2026-12-16 — Character JSON: base/variant from nested tags; File > Export > Export Character Animation (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin: a tag that overlaps others (drawn above them in the timeline) is the base animation, and the tags under it are its variants. Character JSON should also be its own export type in File > Export. The rules are in PLAN.md ("Character JSON sprite-sheet format").
+
+**Code:**
+- `doc_exporter.cpp` `createCharacterDataFile`:
+  - Each tag's top-level covering tag is the earliest tag before it in `sprite->tags()` whose range contains it. That order is the timeline's band order: Tags::add sorts by from, then longer first.
+  - Covering tags become bases; inner tags become variants, with a `<base>-` prefix dropped; uncovered base frames become `Default`.
+  - Tags on their own keep the `-` split.
+  - A one-tag export keeps that tag plus the tags covering it and inside it, instead of only that tag.
+  - Empty variants are dropped.
+  - Filenames now come from base/variant: `name-base-variant-i`, or `name-base-i` for Default. Output for the old cases is unchanged.
+- New `src/app/commands/cmd_export_character_animation.cpp`:
+  - `ExportCharacterAnimationCommand` subclasses `ExportSpriteSheetCommand`, like `ExportTilesetCommand`.
+  - It presets `dataFormat=CharacterJson`. When the sprite has no earlier sprite-sheet output, it defaults the png/json to `<sprite>.png` / `<sprite>.json`.
+  - New virtual `ExportSpriteSheetCommand::dialogTitle()`; `ExportSpriteSheetWindow` takes a title.
+- Registered in `commands_list.h`, `CMakeLists.txt`, and `gui.xml` (File > Export, after Export Sprite Sheet).
+- Strings: `[commands] ExportCharacterAnimation`, `[export_sprite_sheet] character_title`, `[main_menu] file_export_character_animation = Export &Character Animation`.
+
+**Tests:**
+- `tests/scripts/export_character_json.lua` **OK**. It adds a nested-tags sprite: Hit ⊃ Normal / Hit-Heavy + Default, Block = Guard same range, Run ⊃ Fast with Default first, one-tag exports, and `app.command.ExportCharacterAnimation()` in batch.
+- `tests/ui/export_character_json_test.py` **18/18**. It also clicks File → Export → Export Character Animation and checks the dialog, the export and the nested grouping.
+  - Menu items are `app::AppMenuItem`; the File menu id is `file_menu`.
+
+**Installed** 2026-12-16 with `tools\install-aseprite2.ps1` (exe identical to `build/bin`).
+
+**Follow-up (same day): frame names from the variant.** Arin's export had `Idle-0.aseprite` style names from a leftover Item Filename format.
+- Character JSON now always names frames `<variant>-<index>` (`Heavy-0`), or `<base>-<index>` for a Default variant (`Idle-0`). It ignores `filenameFormat` (`entryFilename` in `doc_exporter.cpp`).
+- The dialog hides the Item Filename row (`data_filename_format_label` / `data_filename_format` / `data_filename_format_help`) while the format is Character. The stored format is kept for Hash/Array.
+- Lua test OK, including a `filenameFormat` given and ignored. UI test **22/22**.
+
+**Follow-up 2: three levels, base > persona > variant, plus `playable`.** Arin: Attack ⊃ Garen/Hiroto ⊃ Harmony/Rhythm/Beat.
+- `createCharacterDataFile` was rewritten around a nearest-covering-tag `parent` / `depth` per tag.
+  - A base whose inner tags have tags of their own writes `"persona": [ { "persona_name", "variant_animation" } ]` instead of `variant_animation`.
+  - A base with two levels is unchanged.
+- `character.playable` is true when any exported base has personas.
+- Default persona and Default variant fill the uncovered frames. Filenames: `<variant>-<i>`, or the persona's / base's name for Default.
+- Lua test OK: new three-level sprite, one-tag exports keep their persona and base, playable true/false. UI test 22/22. PLAN.md updated.
+
+## 2026-12-15 (evening) — "Character (Base-Variant)" sprite-sheet JSON format; FBX "no joints" diagnosis (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
+
+Arin wanted a sprite-sheet JSON grouped as character → base animation → variant → frames, with a character name and an animation pivot. The contract is in PLAN.md ("Character JSON sprite-sheet format").
+
+Arin's decisions:
+- `variant_animation` is an array;
+- tags without `-` get the variant `Default`;
+- the name and pivot are dialog fields remembered per sprite.
+
+**Code:**
+- `sprite_sheet_data_format.h`: `CharacterJson`, appended so the stored ints stay valid.
+- Parsing:
+  - `new_params.cpp` accepts `CharacterJson` / `character-json` / `character_json`;
+  - Lua `SpriteSheetDataFormat.CHARACTER_JSON` (`engine.cpp`);
+  - CLI `--format character-json` (`cli_processor.cpp`, `app_options.cpp`, `preview_cli_delegate.cpp`).
+- `doc_exporter.{h,cpp}`:
+  - `createDataFile` was split into `writeFrameFields` / `writeMetaData` / `formattedTagName`. JSON Hash and Array output is **byte-identical** to the previous build (10 flag combinations compared).
+  - New `createCharacterDataFile`.
+  - New free helper `default_character_name()`.
+  - New `setCharacterName` / `setAnimationPivot`.
+- `cmd_export_sprite_sheet.{h,cpp}`:
+  - params `characterName`, `pivotX`, `pivotY`;
+  - doc prefs `sprite_sheet.character_name` / `pivot_x` / `pivot_y` (`pref.xml`);
+  - dialog row `character_meta` (`export_sprite_sheet.xml`), shown only for that format;
+  - the `data_format` combobox now re-lays out on Change.
+- Strings: `[export_sprite_sheet] json_data_character`, `character_name(_tooltip)`, `pivot(_tooltip)`.
+  - en.ini has no heredoc syntax: use `\n` in one line.
+
+**Tests:**
+- `tests/scripts/export_character_json.lua`: run from `tests/scripts` with `aseprite -b --script`. **OK**.
+- `tests/ui/export_character_json_test.py` **12/12**: fields appear and hide, export, remembered on reopen.
+  - The combobox list opens in its own window, so click list items with `click_widget(cls="ui::ListItem", text=...)`.
+- CLI export gives valid JSON. Regression: smart_override_durations 23/23.
+
+**Installed** 2026-12-15 with `tools\install-aseprite2.ps1` (exe identical to `build/bin`; robocopy exit code 3 is normal).
+
+**FBX animations not loading (diagnosis only, no code change):**
+- In Arin's recording 20261215-143206, `Minnie Second\Models\base_basic_pbr.glb` has **no skeleton** (1 node, no skin). Every FBX was rejected with "No joint of the animation matches…", shown only in a truncated status line.
+- The rigged `Models\base.glb` and the `Shubha Dai\Full Body Model\base_basic_pbr.glb` retarget 22/22 joints. This was checked with a standalone build of `model_animation.cpp` + ufbx.
+- Offered, not done: a clear "model has no skeleton" alert and a hint in the Animation tab.
+
+## 2026-12-15 (later) — Panels/dialogs in their own windows (multi-monitor); Enter confirms name dialogs (Claude Opus 5.5), `Aseprite-2.0`, uncommitted (on top of 497e5989e)
+
+Arin wanted the Preview, dialogs and extension pop-ups, and the Palette, Timeline, Tools and Tool Options panels to be placeable on another monitor, torn off by dragging them out of the window. Also: Enter must confirm the Save Version name (and other quick dialogs). The contract is in PLAN.md ("Panels and dialogs in their own windows", "Enter confirms name dialogs").
+
+**Code:**
+- `data/pref.xml`: `experimental.multiple_windows` now defaults to true.
+  - Do not put XML comments inside a `<section>`: the pref generator silently drops the options that follow.
+- `src/app/ui/floating_panels.{h,cpp}` (new): `FloatingPanels`, owned by MainWindow.
+  - Each panel gets a `PanelSlot` placeholder in the dock (same id, `Dockable` sides) and a `PanelWindow` (titled, sizeable, non-modal).
+  - `floatPanel`, `dockBack(panel, side)`, `dockAll`, `releaseAll`, `syncVisibility`, `restore`, `shutdown`.
+  - Windows-only HWND subclass (id 0xA5E3) watches `WM_MOVING` / `WM_EXITSIZEMOVE`. A 32·guiscale edge zone of the customizable dock highlights through a `UILayer`; release there docks to that side.
+  - Panel visibility must use `!hasFlags(HIDDEN)`: `isVisible()` walks ancestors, so a panel in a closed window always reads invisible.
+- `dock.{h,cpp}`:
+  - `Dock::Replace(old, new)` keeps the size and side.
+  - The customize drag goes outside the display, then `m_tearOff` floats the panel at the screen point.
+  - The handle menu gains "Separate Window".
+  - `SetSide` on a floating panel docks it back to that side.
+- `main_window.{h,cpp}`:
+  - owns `m_floatingPanels`; restores it on first resize;
+  - releases it before the default layouts;
+  - `syncVisibility()` at the end of `configureWorkspaceLayout`;
+  - null-safe timeline dock cast; skips saving split sizes for floating panels.
+- `layout.cpp`: `load_dock_layout` uses the slot for floating panels.
+- `cmd_options.cpp`: toggling multiple windows docks all panels when turned off and reopens the Preview into or out of its own window.
+- `cmd_separate_panel.cpp` (new): `SeparatePanel` command.
+- `src/ui/manager.{h,cpp}`:
+  - `_openWindow` never reuses a remembered native frame smaller than the window's current size. Before this, Layer Properties was cut off once it grew.
+  - `kInjectedEventRepeat` marks test-harness events, so test mode no longer drops them when they carry a native window.
+- `toolbar.cpp`: the tooltip uses its own display; the left/right side check works in its own window.
+- `ui_test_server.cpp`:
+  - `"window": <panel id>` targets a floating panel's display; widgets in their own display are auto-targeted.
+  - Selector `win` (window title).
+  - New ops `panels` and `customize_dock`.
+  - The widget-id selector now reads `wid` (it used to read the request id by mistake).
+- Enter-to-confirm: `setFocusMagnet(true)` on OK, and the entry is focused and selected in `Open` / `onOpen`:
+  - `cmd_version.cpp` Save Version;
+  - `cmd_session_recorder.cpp` Mark a Problem;
+  - `cmd_easymetric.cpp` New object and Start from a block;
+  - `cmd_layer_properties.cpp` New animation state.
+- Strings: `[commands] SeparatePanel`, `[dock] separate_window`, `[floating_panels]`.
+
+**Tests:**
+- `tests/ui/floating_panels_test.py` **34/34** (two app runs, including restart restore).
+- `tests/ui/save_version_enter_test.py` **4/4**.
+- `smart_tag_states_test.py` now clicks by widget id instead of raw coordinates, because dialogs have their own display now.
+- Regression:
+  - first_click 6/6, drawing_askpoint 7/7, playback 6/6, timeline_header_select 9/9;
+  - smart_override_durations 23/23, touch_pen_mode 18/18, smart_tag_states 6/6;
+  - delete_object 8/8, recorder 15/15, six_surface_shades 8/8, panel_ux 22/22.
+
+**Not verified (Arin, on the real setup):**
+- Re-docking by dragging a floating title bar onto a main-window edge (the native move loop can't be driven by the harness).
+- Mixed-DPI monitors.
+
+Double-clicking the title to re-dock was dropped: it conflicts with native maximize.
+
+## 2026-12-15 — Pen-first touch input: fingers don't draw, 2-finger tap = Undo, 3-finger tap = Redo (Claude Opus 5.5), `Aseprite-2.0`, committed in 497e5989e
 
 Arin's request: on a touch screen, once a pen is detected, only the pen draws. A two-finger tap undoes and a three-finger tap redoes. The pen should be identified first, up front. The contract is in PLAN.md ("Pen-first touch input").
 

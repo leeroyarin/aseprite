@@ -961,6 +961,12 @@ private:
         window.layout();
       }
     });
+    // Enter = Save state, Esc = close; typing starts in the first field.
+    save.setFocusMagnet(true);
+    window.Open.connect([&first] {
+      first.requestFocus();
+      first.selectAllText();
+    });
     window.openWindowInForeground();
   }
 

@@ -247,6 +247,10 @@ Doc* generate_sprite_sheet_from_params(DocExporter& exporter,
     if (!dataFilename.empty()) {
       exporter.setDataFilename(dataFilename);
       exporter.setDataFormat(dataFormat);
+      exporter.setCharacterName(params.characterName());
+      exporter.setEffectName(params.effectName());
+      exporter.setAnimationPivot(gfx::Point(params.pivotX(), params.pivotY()));
+      exporter.setAnimationCenter(gfx::Point(params.centerX(), params.centerY()));
     }
   }
   if (!filenameFormat.empty())
@@ -316,8 +320,10 @@ public:
   ExportSpriteSheetWindow(DocExporter& exporter,
                           Site& site,
                           ExportSpriteSheetParams& params,
-                          Preferences& pref)
-    : m_exporter(exporter)
+                          Preferences& pref,
+                          const std::string& title)
+    : m_title(title)
+    , m_exporter(exporter)
     , m_frontBuffer(std::make_shared<doc::ImageBuffer>())
     , m_backBuffer(std::make_shared<doc::ImageBuffer>())
     , m_site(site)
@@ -328,6 +334,7 @@ public:
     , m_filenameFormat(params.filenameFormat())
     , m_tagnameFormat(params.tagnameFormat())
   {
+    setText(m_title);
     sectionTabs()->ItemChange.connect([this] { onChangeSection(); });
     expandSections()->Click.connect([this] { onExpandSections(); });
     closeSpriteSection()->Click.connect([this] { onCloseSection(kSectionSprite); });
@@ -415,6 +422,14 @@ public:
     listLayers()->setSelected(params.listLayers());
     listTags()->setSelected(params.listTags());
     listSlices()->setSelected(params.listSlices());
+    characterName()->setText(params.characterName());
+    characterName()->setPlaceholder(default_character_name(site.document()->filename()));
+    effectName()->setText(params.effectName());
+    effectName()->setPlaceholder(default_effect_name(site.document()->filename()));
+    pivotX()->setTextf("%d", params.pivotX());
+    pivotY()->setTextf("%d", params.pivotY());
+    centerX()->setTextf("%d", params.centerX());
+    centerY()->setTextf("%d", params.centerY());
 
     updateDefaultDataFilenameFormat();
     updateDefaultDataTagnameFormat();
@@ -465,6 +480,10 @@ public:
     dataFilename()->SelectOutputFile.connect(
       [this]() -> std::string { return onFilenameBrowse(dataFilename()); });
     dataFilename()->Change.connect([this] { resize(); });
+    dataFormat()->Change.connect([this] {
+      updateDataFields();
+      resize();
+    });
 
     trimSpriteEnabled()->Click.connect([this] { onTrimEnabledChange(); });
     trimEnabled()->Click.connect([this] { onTrimEnabledChange(); });
@@ -564,6 +583,12 @@ public:
     params.listLayers(listLayersValue());
     params.listTags(listTagsValue());
     params.listSlices(listSlicesValue());
+    params.characterName(characterName()->text());
+    params.effectName(effectName()->text());
+    params.pivotX(pivotX()->textInt());
+    params.pivotY(pivotY()->textInt());
+    params.centerX(centerX()->textInt());
+    params.centerY(centerY()->textInt());
     params.splitGrid(source()->getSelectedItemIndex() == int(kSource_SpriteGrid));
     params.fromTilesets(source()->getSelectedItemIndex() == int(kSource_Tilesets));
   }
@@ -965,17 +990,33 @@ private:
     dataFilename()->setVisible(state);
     dataMeta()->setVisible(state);
     dataFormatsPlaceholder()->setVisible(state);
+    const int format = dataFormat()->getSelectedItemIndex();
+    const bool effect = (format == int(SpriteSheetDataFormat::EffectJson));
+    const bool character = (format == int(SpriteSheetDataFormat::CharacterJson) || effect);
+    characterMeta()->setVisible(state && character);
+    // Characters have the pivot. Effects have a name and a center, plus the
+    // pivot of the character they are made for (where the center lands).
+    effectNameLabel()->setVisible(effect);
+    effectName()->setVisible(effect);
+    centerLabel()->setVisible(effect);
+    centerX()->setVisible(effect);
+    centerY()->setVisible(effect);
+    // Character/Effect JSON names each frame after its variant animation, so
+    // the Item Filename format does not apply to them.
+    dataFilenameFormatLabel()->setVisible(!character);
+    dataFilenameFormat()->setVisible(!character);
+    dataFilenameFormatHelp()->setVisible(!character);
   }
 
   void onGenTimerTick()
   {
     if (!m_genTask) {
       m_genTimer.stop();
-      setText(Strings::export_sprite_sheet_title());
+      setText(m_title);
       return;
     }
     setText(fmt::format("{} ({} {}%)",
-                        Strings::export_sprite_sheet_title(),
+                        m_title,
                         Strings::export_sprite_sheet_preview(),
                         int(100.0f * m_genTask->progress())));
   }
@@ -1129,6 +1170,7 @@ private:
     }
   }
 
+  std::string m_title;
   DocExporter& m_exporter;
   doc::ImageBufferPtr m_frontBuffer; // ImageBuffer in the preview ImageBuffer
   doc::ImageBufferPtr m_backBuffer;  // ImageBuffer in the generator
@@ -1194,6 +1236,11 @@ private:
 
 ExportSpriteSheetCommand::ExportSpriteSheetCommand(const char* id) : CommandWithNewParams(id)
 {
+}
+
+std::string ExportSpriteSheetCommand::dialogTitle() const
+{
+  return Strings::export_sprite_sheet_title();
 }
 
 bool ExportSpriteSheetCommand::onEnabled(Context* context)
@@ -1279,6 +1326,18 @@ void ExportSpriteSheetCommand::onExecute(Context* context)
         params.listTags(defPref.spriteSheet.listFrameTags());
       if (!params.listSlices.isSet())
         params.listSlices(defPref.spriteSheet.listSlices());
+      if (!params.characterName.isSet())
+        params.characterName(defPref.spriteSheet.characterName());
+      if (!params.effectName.isSet())
+        params.effectName(defPref.spriteSheet.effectName());
+      if (!params.pivotX.isSet())
+        params.pivotX(defPref.spriteSheet.pivotX());
+      if (!params.pivotY.isSet())
+        params.pivotY(defPref.spriteSheet.pivotY());
+      if (!params.centerX.isSet())
+        params.centerX(defPref.spriteSheet.centerX());
+      if (!params.centerY.isSet())
+        params.centerY(defPref.spriteSheet.centerY());
     }
   }
 
@@ -1286,7 +1345,7 @@ void ExportSpriteSheetCommand::onExecute(Context* context)
   if (showUI) {
     auto& pref = Preferences::instance();
 
-    ExportSpriteSheetWindow window(exporter, site, params, pref);
+    ExportSpriteSheetWindow window(exporter, site, params, pref, dialogTitle());
     window.openWindowInForeground();
 
     // Save global sprite sheet generation settings anyway (even if
@@ -1307,6 +1366,12 @@ void ExportSpriteSheetCommand::onExecute(Context* context)
     docPref.spriteSheet.textureFilename(params.textureFilename());
     docPref.spriteSheet.dataFilename(params.dataFilename());
     docPref.spriteSheet.dataFormat(params.dataFormat());
+    docPref.spriteSheet.characterName(params.characterName());
+    docPref.spriteSheet.effectName(params.effectName());
+    docPref.spriteSheet.pivotX(params.pivotX());
+    docPref.spriteSheet.pivotY(params.pivotY());
+    docPref.spriteSheet.centerX(params.centerX());
+    docPref.spriteSheet.centerY(params.centerY());
     docPref.spriteSheet.filenameFormat(params.filenameFormat());
     docPref.spriteSheet.tagnameFormat(params.tagnameFormat());
     docPref.spriteSheet.borderPadding(params.borderPadding());

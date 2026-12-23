@@ -61,6 +61,16 @@ struct ExportSpriteSheetParams : public NewParams {
   Param<bool> listTags{ this, true, "listTags" };
   Param<bool> listSlices{ this, true, "listSlices" };
   Param<bool> fromTilesets{ this, false, "fromTilesets" };
+  // Only used by SpriteSheetDataFormat::CharacterJson / EffectJson. An empty
+  // character name means the file title up to the first '-'; an empty effect
+  // name, the file title after it. The pivot is the character's, the center
+  // the effect's.
+  Param<std::string> characterName{ this, std::string(), "characterName" };
+  Param<std::string> effectName{ this, std::string(), "effectName" };
+  Param<int> pivotX{ this, 0, "pivotX" };
+  Param<int> pivotY{ this, 0, "pivotY" };
+  Param<int> centerX{ this, 0, "centerX" };
+  Param<int> centerY{ this, 0, "centerY" };
 };
 
 class ExportSpriteSheetCommand : public CommandWithNewParams<ExportSpriteSheetParams> {
@@ -70,6 +80,9 @@ public:
 protected:
   bool onEnabled(Context* context) override;
   void onExecute(Context* context) override;
+
+  // Title of the dialog (Aseprite 2.0: Export Character Animation reuses it).
+  virtual std::string dialogTitle() const;
 };
 
 } // namespace app

@@ -746,6 +746,10 @@ void DocExporter::reset()
   m_listLayers = false;
   m_listLayerHierarchy = false;
   m_listSlices = false;
+  m_characterName.clear();
+  m_effectName.clear();
+  m_animationPivot = gfx::Point(0, 0);
+  m_animationCenter = gfx::Point(0, 0);
   m_documents.clear();
 }
 
@@ -1447,19 +1451,15 @@ void DocExporter::createDataFile(const Samples& samples, std::ostream& os, doc::
   std::string frames_end;
   bool filename_as_key = false;
   bool filename_as_attr = false;
-  int nonExtrudedPosition = 0;
-  int nonExtrudedSize = 0;
-
-  // if the the image was extruded then the exported meta-information (JSON)
-  // should inform where start the real image (+1 displaced) and its
-  // size (-2 pixels: one per each dimension compared the extruded image)
-  if (m_extrude) {
-    nonExtrudedPosition += 1;
-    nonExtrudedSize -= 2;
-  }
 
   // TODO we should use some string templates system here
   switch (m_dataFormat) {
+    case SpriteSheetDataFormat::CharacterJson:
+      createCharacterDataFile(samples, os, texture);
+      return;
+    case SpriteSheetDataFormat::EffectJson:
+      createEffectDataFile(samples, os, texture);
+      return;
     case SpriteSheetDataFormat::JsonHash:
       frames_begin = "{";
       frames_end = "}";
@@ -1477,9 +1477,6 @@ void DocExporter::createDataFile(const Samples& samples, std::ostream& os, doc::
   os << "{ \"frames\": " << frames_begin << "\n";
   for (Samples::const_iterator it = samples.begin(), end = samples.end(); it != end;) {
     const Sample& sample = *it;
-    gfx::Size srcSize = sample.originalSize();
-    gfx::Rect spriteSourceBounds = sample.trimmedBounds();
-    gfx::Rect frameBounds = sample.inTextureBounds();
 
     if (filename_as_key)
       os << "   \"" << escape_for_json(sample.filename()) << "\": {\n";
@@ -1487,24 +1484,8 @@ void DocExporter::createDataFile(const Samples& samples, std::ostream& os, doc::
       os << "   {\n"
          << "    \"filename\": \"" << escape_for_json(sample.filename()) << "\",\n";
 
-    os << "    \"frame\": { "
-       << "\"x\": " << frameBounds.x + nonExtrudedPosition << ", "
-       << "\"y\": " << frameBounds.y + nonExtrudedPosition << ", "
-       << "\"w\": " << frameBounds.w + nonExtrudedSize << ", "
-       << "\"h\": " << frameBounds.h + nonExtrudedSize << " },\n"
-       << "    \"rotated\": false,\n"
-       << "    \"trimmed\": " << (sample.trimmed() ? "true" : "false") << ",\n"
-       << "    \"spriteSourceSize\": { "
-       << "\"x\": " << spriteSourceBounds.x << ", "
-       << "\"y\": " << spriteSourceBounds.y << ", "
-       << "\"w\": " << spriteSourceBounds.w << ", "
-       << "\"h\": " << spriteSourceBounds.h << " },\n"
-       << "    \"sourceSize\": { "
-       << "\"w\": " << srcSize.w << ", "
-       << "\"h\": " << srcSize.h << " },\n"
-       << "    \"duration\": "
-       << doc::LayerSmartObject::frameDuration(sample.sprite(), sample.frame()) << "\n"
-       << "   }";
+    writeFrameFields(os, sample, "    ");
+    os << "   }";
 
     if (++it != samples.end())
       os << ",\n";
@@ -1513,9 +1494,60 @@ void DocExporter::createDataFile(const Samples& samples, std::ostream& os, doc::
   }
   os << " " << frames_end;
 
-  // "meta" property
-  os << ",\n"
-     << " \"meta\": {\n"
+  os << ",\n";
+  writeMetaData(os, texture);
+  os << "\n}\n";
+}
+
+// Body of one frame entry: frame, rotated, trimmed, spriteSourceSize,
+// sourceSize and duration, one per line, each starting with `indent`.
+void DocExporter::writeFrameFields(std::ostream& os,
+                                   const Sample& sample,
+                                   const std::string& indent) const
+{
+  // if the the image was extruded then the exported meta-information (JSON)
+  // should inform where start the real image (+1 displaced) and its
+  // size (-2 pixels: one per each dimension compared the extruded image)
+  const int nonExtrudedPosition = (m_extrude ? 1 : 0);
+  const int nonExtrudedSize = (m_extrude ? -2 : 0);
+
+  const gfx::Size srcSize = sample.originalSize();
+  const gfx::Rect spriteSourceBounds = sample.trimmedBounds();
+  const gfx::Rect frameBounds = sample.inTextureBounds();
+
+  os << indent << "\"frame\": { "
+     << "\"x\": " << frameBounds.x + nonExtrudedPosition << ", "
+     << "\"y\": " << frameBounds.y + nonExtrudedPosition << ", "
+     << "\"w\": " << frameBounds.w + nonExtrudedSize << ", "
+     << "\"h\": " << frameBounds.h + nonExtrudedSize << " },\n"
+     << indent << "\"rotated\": false,\n"
+     << indent << "\"trimmed\": " << (sample.trimmed() ? "true" : "false") << ",\n"
+     << indent << "\"spriteSourceSize\": { "
+     << "\"x\": " << spriteSourceBounds.x << ", "
+     << "\"y\": " << spriteSourceBounds.y << ", "
+     << "\"w\": " << spriteSourceBounds.w << ", "
+     << "\"h\": " << spriteSourceBounds.h << " },\n"
+     << indent << "\"sourceSize\": { "
+     << "\"w\": " << srcSize.w << ", "
+     << "\"h\": " << srcSize.h << " },\n"
+     << indent << "\"duration\": "
+     << doc::LayerSmartObject::frameDuration(sample.sprite(), sample.frame()) << "\n";
+}
+
+std::string DocExporter::formattedTagName(const Doc* doc, const doc::Tag* tag) const
+{
+  std::string format = m_tagnameFormat;
+  if (format.empty())
+    format = "{tag}";
+  FilenameInfo fnInfo;
+  fnInfo.filename(doc->filename()).innerTagName(tag->name());
+  return filename_formatter(format, fnInfo);
+}
+
+// The " \"meta\": { ... }" property, without a trailing comma or newline.
+void DocExporter::writeMetaData(std::ostream& os, doc::Sprite* texture)
+{
+  os << " \"meta\": {\n"
      << "  \"app\": \"" << get_app_url() << "\",\n"
      << "  \"version\": \"" << get_app_version() << "\",\n";
 
@@ -1558,14 +1590,7 @@ void DocExporter::createDataFile(const Samples& samples, std::ostream& os, doc::
         else
           os << ",";
 
-        std::string format = m_tagnameFormat;
-        if (format.empty()) {
-          format = "{tag}";
-        }
-
-        FilenameInfo fnInfo;
-        fnInfo.filename(doc->filename()).innerTagName(tag->name());
-        std::string tagname = filename_formatter(format, fnInfo);
+        const std::string tagname = formattedTagName(doc, tag);
         os << "\n   { \"name\": \"" << escape_for_json(tagname) << "\","
            << " \"from\": " << (tag->fromFrame()) << ","
            << " \"to\": " << (tag->toFrame())
@@ -1758,8 +1783,494 @@ void DocExporter::createDataFile(const Samples& samples, std::ostream& os, doc::
     os << "\n  ]";
   }
 
-  os << "\n }\n"
-     << "}\n";
+  os << "\n }";
+}
+
+std::string default_character_name(const std::string& docFilename)
+{
+  std::string name = base::get_file_title(docFilename);
+  const auto dash = name.find('-');
+  if (dash != std::string::npos)
+    name.erase(dash);
+  return name.empty() ? std::string("Character") : name;
+}
+
+std::string default_effect_name(const std::string& docFilename)
+{
+  std::string name = base::get_file_title(docFilename);
+  const auto dash = name.find('-');
+  if (dash != std::string::npos && dash + 1 < name.size())
+    name.erase(0, dash + 1);
+  return name.empty() ? std::string("Effect") : name;
+}
+
+// SpriteSheetDataFormat::CharacterJson (Aseprite 2.0):
+//   { "character": { "name", "isPlayable", "animation_pivot",
+//       "base_animation": [ { "base_animation_name",
+//          "variant_animation": [ { "variant_animation_name", "animations": [...] } ]
+//        or
+//          "persona": [ { "persona_name",
+//             "variant_animation": [ { "variant_animation_name", "animations": [...] } ] } ] } ] },
+//     "meta": <same as JSON Hash/Array> }
+// Tags nest as the timeline stacks them: a tag that covers others is drawn
+// above them.
+// - Two levels: the top tag is the base, the tags inside it its variants.
+// - Three levels: the top tag is the base, the tags inside it its personas,
+//   the tags inside those the personas' variants. "isPlayable" is true when a
+//   base has personas; then every base has "persona", and a base without
+//   personas of its own puts its variants under a "Default" persona.
+// Frames of a tag that no inner tag covers form its "Default" variant (or
+// "Default" persona). A tag on its own, "Base-Variant", is split at its
+// first '-'; without '-' it is the "Default" variant of its base. Frames
+// covered by no tag are listed under "Untagged"/"Default". See
+// docs/aseprite2/PLAN.md.
+void DocExporter::createCharacterDataFile(const Samples& samples,
+                                          std::ostream& os,
+                                          doc::Sprite* texture)
+{
+  struct Entry {
+    const Sample* sample;
+    int index; // Frame index inside its tag
+  };
+  struct Variant {
+    std::string name;
+    std::vector<Entry> entries;
+  };
+  struct Persona {
+    std::string name;
+    std::vector<Variant> variants;
+  };
+  struct Base {
+    std::string name;
+    std::vector<Variant> variants; // Two levels
+    std::vector<Persona> personas; // Three levels
+  };
+  std::vector<Base> bases;
+
+  // One list of frames, before same-named ones are merged. An empty
+  // personaName means a two-level base.
+  struct Group {
+    std::string baseName;
+    std::string personaName;
+    std::string variantName;
+    std::vector<Entry> entries;
+  };
+  std::vector<Group> groups;
+
+  const auto findOrAdd = [](auto& list, const std::string& name) -> auto& {
+    auto it = std::find_if(list.begin(), list.end(), [&](const auto& x) { return x.name == name; });
+    if (it == list.end()) {
+      list.push_back({ name, {} });
+      it = list.end() - 1;
+    }
+    return *it;
+  };
+
+  const auto contains = [](const Tag* outer, const Tag* inner) {
+    return outer->fromFrame() <= inner->fromFrame() && inner->toFrame() <= outer->toFrame();
+  };
+
+  // "Hit-Heavy" inside "Hit" is "Heavy".
+  const auto stripPrefix = [](std::string name, const std::vector<std::string>& parents) {
+    for (const std::string& parent : parents) {
+      const std::string prefix = parent + "-";
+      if (name.size() > prefix.size() && name.compare(0, prefix.size(), prefix) == 0)
+        return name.substr(prefix.size());
+    }
+    return name;
+  };
+
+  // Inserts `g` among `list` where its first frame falls.
+  const auto insertByFirstFrame = [](std::vector<Group>& list, Group&& g) {
+    const frame_t first = g.entries.front().sample->frame();
+    auto it = std::find_if(list.begin(), list.end(), [first](const Group& x) {
+      return !x.entries.empty() && x.entries.front().sample->frame() > first;
+    });
+    list.insert(it, std::move(g));
+  };
+
+  // Tags of each exported sprite, once per sprite (-split-layers adds the
+  // same sprite several times).
+  std::string characterName = m_characterName;
+  std::set<doc::ObjectId> includedSprites;
+  std::set<const Sample*> tagged;
+  for (const auto& item : m_documents) {
+    if (item.isOneImageOnly())
+      continue;
+    Doc* doc = item.doc;
+    Sprite* sprite = doc->sprite();
+    if (characterName.empty())
+      characterName = default_character_name(doc->filename());
+    if (!includedSprites.insert(sprite->id()).second)
+      continue;
+
+    // sprite->tags() is ordered as the timeline stacks them: by first frame,
+    // and a tag that covers another one comes first (it is drawn above it).
+    // An export restricted to one tag keeps that tag, the tags above it and
+    // the tags inside it.
+    std::vector<const Tag*> tags;
+    for (const Tag* tag : sprite->tags())
+      if (!item.tag || tag == item.tag || contains(tag, item.tag) || contains(item.tag, tag))
+        tags.push_back(tag);
+    const int n = int(tags.size());
+
+    // The nearest tag covering each tag (-1 when nothing covers it), and how
+    // deep it is (0 = top level).
+    std::vector<int> parent(n, -1), depth(n, 0);
+    for (int i = 0; i < n; ++i) {
+      for (int j = i - 1; j >= 0; --j) {
+        if (contains(tags[j], tags[i])) {
+          parent[i] = j;
+          depth[i] = depth[j] + 1;
+          break;
+        }
+      }
+    }
+    // The ancestor of `k` at `level` (or -1).
+    const auto ancestorAt = [&](int k, int level) {
+      while (k >= 0 && depth[k] > level)
+        k = parent[k];
+      return (k >= 0 && depth[k] == level ? k : -1);
+    };
+
+    std::vector<std::string> names(n);
+    for (int i = 0; i < n; ++i)
+      names[i] = formattedTagName(doc, tags[i]);
+
+    const auto inRange = [&](const Sample& sample, const Tag* tag) {
+      return sample.sprite() == sprite && sample.frame() >= tag->fromFrame() &&
+             sample.frame() <= tag->toFrame();
+    };
+
+    // The variants of `outer` (the tags `inner`, plus a Default variant for
+    // frames none of them covers), in frame order.
+    const auto variantsOf = [&](const Tag* outer,
+                                const std::vector<int>& inner,
+                                const std::string& baseName,
+                                const std::string& personaName,
+                                const std::vector<std::string>& prefixes) {
+      std::vector<Group> out;
+      std::set<frame_t> covered;
+      for (int k : inner) {
+        Group g{ baseName, personaName, stripPrefix(names[k], prefixes), {} };
+        for (const Sample& sample : samples)
+          if (inRange(sample, tags[k]))
+            g.entries.push_back(Entry{ &sample, sample.frame() - tags[k]->fromFrame() });
+        for (frame_t f = tags[k]->fromFrame(); f <= tags[k]->toFrame(); ++f)
+          covered.insert(f);
+        out.push_back(std::move(g));
+      }
+      Group rest{ baseName, personaName, "Default", {} };
+      for (const Sample& sample : samples)
+        if (inRange(sample, outer) && covered.find(sample.frame()) == covered.end())
+          rest.entries.push_back(Entry{ &sample, int(rest.entries.size()) });
+      if (!rest.entries.empty())
+        insertByFirstFrame(out, std::move(rest));
+      return out;
+    };
+
+    for (int i = 0; i < n; ++i) {
+      if (depth[i] != 0)
+        continue;
+      const Tag* tag = tags[i];
+      const std::string& baseName = names[i];
+
+      for (const Sample& sample : samples)
+        if (inRange(sample, tag))
+          tagged.insert(&sample);
+
+      std::vector<int> level1, deeper;
+      for (int k = i + 1; k < n; ++k) {
+        if (ancestorAt(k, 0) != i)
+          continue;
+        (depth[k] == 1 ? level1 : deeper).push_back(k);
+      }
+
+      if (level1.empty()) {
+        // A tag on its own: "Base-Variant", or "Base" for its Default variant.
+        const auto dash = baseName.find('-');
+        Group g{ dash == std::string::npos ? baseName : baseName.substr(0, dash),
+                 std::string(),
+                 dash == std::string::npos ? std::string("Default") : baseName.substr(dash + 1),
+                 {} };
+        for (const Sample& sample : samples)
+          if (inRange(sample, tag))
+            g.entries.push_back(Entry{ &sample, sample.frame() - tag->fromFrame() });
+        groups.push_back(std::move(g));
+        continue;
+      }
+
+      if (deeper.empty()) {
+        // Two levels: base > variants.
+        for (Group& g : variantsOf(tag, level1, baseName, std::string(), { baseName }))
+          groups.push_back(std::move(g));
+        continue;
+      }
+
+      // Three levels: base > personas > variants. Tags deeper than three
+      // levels are variants of their persona too.
+      std::vector<std::vector<Group>> personas;
+      std::set<frame_t> covered;
+      for (int p : level1) {
+        const std::string personaName = stripPrefix(names[p], { baseName });
+        std::vector<int> inner;
+        for (int k : deeper)
+          if (ancestorAt(k, 1) == p)
+            inner.push_back(k);
+        personas.push_back(
+          variantsOf(tags[p], inner, baseName, personaName, { names[p], personaName }));
+        for (frame_t f = tags[p]->fromFrame(); f <= tags[p]->toFrame(); ++f)
+          covered.insert(f);
+      }
+      // Base frames no persona covers: the "Default" persona.
+      Group rest{ baseName, "Default", "Default", {} };
+      for (const Sample& sample : samples)
+        if (inRange(sample, tag) && covered.find(sample.frame()) == covered.end())
+          rest.entries.push_back(Entry{ &sample, int(rest.entries.size()) });
+      if (!rest.entries.empty()) {
+        const frame_t first = rest.entries.front().sample->frame();
+        auto it = std::find_if(personas.begin(), personas.end(), [first](const auto& p) {
+          for (const Group& g : p)
+            if (!g.entries.empty())
+              return g.entries.front().sample->frame() > first;
+          return false;
+        });
+        personas.insert(it, std::vector<Group>{ std::move(rest) });
+      }
+      for (auto& p : personas)
+        for (Group& g : p)
+          groups.push_back(std::move(g));
+    }
+  }
+
+  // Same names are merged; a tag with no exported frame is left out.
+  for (Group& g : groups) {
+    if (g.entries.empty())
+      continue;
+    Base& base = findOrAdd(bases, g.baseName);
+    std::vector<Variant>& variants =
+      (g.personaName.empty() ? base.variants : findOrAdd(base.personas, g.personaName).variants);
+    Variant& variant = findOrAdd(variants, g.variantName);
+    variant.entries.insert(variant.entries.end(), g.entries.begin(), g.entries.end());
+  }
+
+  // Frames outside every tag (or images such as tileset tiles).
+  {
+    std::vector<Entry> untagged;
+    for (const Sample& sample : samples)
+      if (tagged.find(&sample) == tagged.end())
+        untagged.push_back(Entry{ &sample, int(untagged.size()) });
+    if (!untagged.empty()) {
+      Variant& variant = findOrAdd(findOrAdd(bases, "Untagged").variants, "Default");
+      variant.entries.insert(variant.entries.end(), untagged.begin(), untagged.end());
+    }
+  }
+
+  if (characterName.empty())
+    characterName = "Character";
+  const bool playable = std::any_of(bases.begin(), bases.end(), [](const Base& b) {
+    return !b.personas.empty();
+  });
+
+  // In a playable character every base has the persona level: a base's own
+  // variants go under its "Default" persona.
+  if (playable) {
+    for (Base& base : bases) {
+      if (base.variants.empty())
+        continue;
+      Persona& persona = findOrAdd(base.personas, std::string("Default"));
+      for (Variant& v : base.variants) {
+        Variant& variant = findOrAdd(persona.variants, v.name);
+        variant.entries.insert(variant.entries.end(), v.entries.begin(), v.entries.end());
+      }
+      base.variants.clear();
+    }
+  }
+
+  // Frames are named after their variant animation, "<variant>-<index in
+  // tag>" ("Heavy-0"); a Default variant uses its persona's or base's name
+  // ("Idle-0"). The Item Filename format does not apply to this format.
+  const auto writeVariants = [&](const std::vector<Variant>& variants,
+                                 const std::string& defaultName,
+                                 const std::string& indent) {
+    os << indent << "\"variant_animation\": [";
+    for (std::size_t v = 0; v < variants.size(); ++v) {
+      const Variant& variant = variants[v];
+      const std::string& label = (variant.name == "Default" ? defaultName : variant.name);
+      os << (v ? ",\n" : "\n") << indent << " {\n"
+         << indent << "  \"variant_animation_name\": \"" << escape_for_json(variant.name)
+         << "\",\n"
+         << indent << "  \"animations\": [";
+      for (std::size_t e = 0; e < variant.entries.size(); ++e) {
+        const Entry& entry = variant.entries[e];
+        const std::string frameIndent = indent + "    ";
+        os << (e ? ",\n" : "\n") << indent << "   {\n"
+           << frameIndent << "\"filename\": \""
+           << escape_for_json(label + "-" + std::to_string(entry.index)) << "\",\n";
+        writeFrameFields(os, *entry.sample, frameIndent);
+        os << indent << "   }";
+      }
+      os << (variant.entries.empty() ? "]" : "\n" + indent + "  ]") << "\n" << indent << " }";
+    }
+    os << (variants.empty() ? "]" : "\n" + indent + "]");
+  };
+
+  os << "{\n"
+     << " \"character\": {\n"
+     << "  \"name\": \"" << escape_for_json(characterName) << "\",\n"
+     << "  \"isPlayable\": " << (playable ? "true" : "false") << ",\n"
+     << "  \"animation_pivot\": { \"x\": " << m_animationPivot.x
+     << ", \"y\": " << m_animationPivot.y << " },\n"
+     << "  \"base_animation\": [";
+  for (std::size_t b = 0; b < bases.size(); ++b) {
+    const Base& base = bases[b];
+    os << (b ? ",\n" : "\n") << "   {\n"
+       << "    \"base_animation_name\": \"" << escape_for_json(base.name) << "\"";
+    if (!base.variants.empty() || base.personas.empty()) {
+      os << ",\n";
+      writeVariants(base.variants, base.name, "    ");
+    }
+    if (!base.personas.empty()) {
+      os << ",\n    \"persona\": [";
+      for (std::size_t p = 0; p < base.personas.size(); ++p) {
+        const Persona& persona = base.personas[p];
+        os << (p ? ",\n" : "\n") << "     {\n"
+           << "      \"persona_name\": \"" << escape_for_json(persona.name) << "\",\n";
+        writeVariants(persona.variants,
+                      persona.name == "Default" ? base.name : persona.name,
+                      "      ");
+        os << "\n     }";
+      }
+      os << "\n    ]";
+    }
+    os << "\n   }";
+  }
+  os << (bases.empty() ? "]" : "\n  ]") << "\n }";
+
+  os << ",\n";
+  writeMetaData(os, texture);
+  os << "\n}\n";
+}
+
+
+// SpriteSheetDataFormat::EffectJson (Aseprite 2.0):
+//   { "effect": { "name", "animation_center",
+//                 "character": [ { "name", "animation_pivot", "offset" } ],
+//                 "states": [ { "state_name", "animations": [ <frame>... ] } ] },
+//     "meta": <same as JSON Hash/Array> }
+// An effect has no base/persona/variant levels: each tag is a state, in
+// timeline order (same names merged); frames no tag covers form a "Default"
+// state. An export is made for one character: its center is placed on that
+// character's pivot, so the effect is drawn at offset = pivot - center in the
+// character's sprite space. "character" is an array so exports made for
+// several characters can be combined into one file. Frames are named
+// "<state>-<index in tag>". See docs/aseprite2/PLAN.md.
+void DocExporter::createEffectDataFile(const Samples& samples,
+                                       std::ostream& os,
+                                       doc::Sprite* texture)
+{
+  struct Entry {
+    const Sample* sample;
+    int index; // Frame index inside its tag
+  };
+  struct State {
+    std::string name;
+    std::vector<Entry> entries;
+  };
+  std::vector<State> states;
+  const auto stateFor = [&states](const std::string& name) -> State& {
+    auto it = std::find_if(states.begin(), states.end(), [&](const State& s) {
+      return s.name == name;
+    });
+    if (it == states.end()) {
+      states.push_back(State{ name, {} });
+      it = states.end() - 1;
+    }
+    return *it;
+  };
+
+  std::string characterName = m_characterName;
+  std::string effectName = m_effectName;
+  std::set<doc::ObjectId> includedSprites;
+  std::set<const Sample*> tagged;
+  for (const auto& item : m_documents) {
+    if (item.isOneImageOnly())
+      continue;
+    Doc* doc = item.doc;
+    Sprite* sprite = doc->sprite();
+    if (characterName.empty())
+      characterName = default_character_name(doc->filename());
+    if (effectName.empty())
+      effectName = default_effect_name(doc->filename());
+    if (!includedSprites.insert(sprite->id()).second)
+      continue;
+
+    // An export restricted to one tag only has that state.
+    for (const Tag* tag : sprite->tags()) {
+      if (item.tag && tag != item.tag)
+        continue;
+      std::vector<Entry> entries;
+      for (const Sample& sample : samples) {
+        if (sample.sprite() == sprite && sample.frame() >= tag->fromFrame() &&
+            sample.frame() <= tag->toFrame()) {
+          entries.push_back(Entry{ &sample, sample.frame() - tag->fromFrame() });
+          tagged.insert(&sample);
+        }
+      }
+      if (!entries.empty()) {
+        State& state = stateFor(formattedTagName(doc, tag));
+        state.entries.insert(state.entries.end(), entries.begin(), entries.end());
+      }
+    }
+  }
+  if (characterName.empty())
+    characterName = "Character";
+  if (effectName.empty())
+    effectName = "Effect";
+
+  // Frames outside every tag.
+  for (const Sample& sample : samples) {
+    if (tagged.find(&sample) == tagged.end()) {
+      State& state = stateFor("Default");
+      state.entries.push_back(Entry{ &sample, int(state.entries.size()) });
+    }
+  }
+
+  const gfx::Point offset = m_animationPivot - m_animationCenter;
+  os << "{\n"
+     << " \"effect\": {\n"
+     << "  \"name\": \"" << escape_for_json(effectName) << "\",\n"
+     << "  \"animation_center\": { \"x\": " << m_animationCenter.x
+     << ", \"y\": " << m_animationCenter.y << " },\n"
+     << "  \"character\": [\n"
+     << "   {\n"
+     << "    \"name\": \"" << escape_for_json(characterName) << "\",\n"
+     << "    \"animation_pivot\": { \"x\": " << m_animationPivot.x
+     << ", \"y\": " << m_animationPivot.y << " },\n"
+     << "    \"offset\": { \"x\": " << offset.x << ", \"y\": " << offset.y << " }\n"
+     << "   }\n"
+     << "  ],\n"
+     << "  \"states\": [";
+  for (std::size_t i = 0; i < states.size(); ++i) {
+    const State& state = states[i];
+    os << (i ? ",\n" : "\n") << "   {\n"
+       << "    \"state_name\": \"" << escape_for_json(state.name) << "\",\n"
+       << "    \"animations\": [";
+    for (std::size_t e = 0; e < state.entries.size(); ++e) {
+      const Entry& entry = state.entries[e];
+      os << (e ? ",\n" : "\n") << "     {\n"
+         << "      \"filename\": \""
+         << escape_for_json(state.name + "-" + std::to_string(entry.index)) << "\",\n";
+      writeFrameFields(os, *entry.sample, "      ");
+      os << "     }";
+    }
+    os << (state.entries.empty() ? "]" : "\n    ]") << "\n   }";
+  }
+  os << (states.empty() ? "]" : "\n  ]") << "\n }";
+
+  os << ",\n";
+  writeMetaData(os, texture);
+  os << "\n}\n";
 }
 
 } // namespace app

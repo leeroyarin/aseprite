@@ -38,6 +38,11 @@ public:
 
   // Test mode only: ignore the OS mouse/keyboard events (see manager.cpp).
   static void setIgnoreNativeInput(bool state) { s_ignoreNativeInput = state; }
+
+  // Test mode only: injected mouse events aimed at another native
+  // window (e.g. a panel in its own window) carry this repeat() value,
+  // so they aren't ignored as OS input.
+  static constexpr int kInjectedEventRepeat = -0x5A5E;
   static bool widgetAssociatedToManager(Widget* widget);
 
   Manager(const os::WindowRef& nativeWindow);

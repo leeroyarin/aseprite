@@ -723,6 +723,9 @@
         <menu text="@.file_export" group="file_export">
           <item command="SaveFileCopyAs" text="@.file_export_as" />
           <item command="ExportSpriteSheet" text="@.file_export_sprite_sheet" group="file_export_1" />
+          <item command="ExportCharacterAnimation" text="@.file_export_character_animation" group="file_export_1" />
+          <item command="ExportSpecialEffect" text="@.file_export_special_effect" group="file_export_1" />
+          <item command="MergeEffects" text="@.file_merge_effects" group="file_export_1" />
           <separator />
           <item command="ExportTileset" text="@.file_export_tileset" group="file_export_2" />
           <separator />

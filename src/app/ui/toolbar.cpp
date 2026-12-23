@@ -29,6 +29,7 @@
 #include "gfx/size.h"
 #include "obs/signal.h"
 #include "os/surface.h"
+#include "os/window.h"
 #include "ui/ui.h"
 
 #include <algorithm>
@@ -456,6 +457,14 @@ void ToolBar::onVisible(bool visible)
 
 bool ToolBar::isDockedAtLeftSide() const
 {
+  // In its own window (Aseprite 2.0): pop-ups open towards the main
+  // window.
+  if (window() && window()->ownDisplay()) {
+    const os::Window* own = display()->nativeWindow();
+    const os::Window* main = ui::Manager::getDefault()->display()->nativeWindow();
+    if (own && main && own != main)
+      return own->frame().center().x < main->frame().center().x;
+  }
   return bounds().center().x < window()->bounds().center().x;
 }
 
@@ -679,7 +688,8 @@ void ToolBar::openTipWindow(int group_index, Tool* tool)
       toolrc.x += arrow.x - m_popupWindow->bounds().w + border().width();
   }
 
-  m_tipWindow->pointAt(pointAt, toolrc, ui::Manager::getDefault()->display());
+  // display(): the tool bar can be in its own window (Aseprite 2.0).
+  m_tipWindow->pointAt(pointAt, toolrc, display());
 
   if (m_tipOpened)
     m_tipWindow->openWindow();

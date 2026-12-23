@@ -18,6 +18,9 @@
 #include "app/script/engine.h"
 #include "app/ui_context.h"
 #include "app/ui/editor/editor.h"
+#include "app/ui/floating_panels.h"
+#include "app/ui/main_window.h"
+#include "app/ui/workspace.h"
 #include "app/ui/touch_input.h"
 #include "base/time.h"
 #include "doc/cel.h"
@@ -181,10 +184,13 @@ Json widgetToJson(ui::Widget* w, int depth, int maxDepth, bool visibleOnly)
 
 struct Selector {
   std::string text, id, cls;
+  std::string win; // Title of the widget's window (e.g. a floating panel)
   int nth = 0;
   bool matches(const ui::Widget* w) const
   {
     if (!w->isVisible())
+      return false;
+    if (!win.empty() && (!w->window() || w->window()->text() != win))
       return false;
     if (!text.empty() && w->text() != text)
       return false;
@@ -208,8 +214,10 @@ Selector selectorFrom(const Json& cmd)
 {
   Selector s;
   s.text = cmd["text"].string_value();
-  s.id = cmd["id"].string_value();
+  // "id" is the request id of the command: the widget id is "wid".
+  s.id = cmd["wid"].string_value();
   s.cls = cmd["cls"].string_value();
+  s.win = cmd["win"].string_value();
   s.nth = cmd["nth"].int_value();
   return s;
 }
@@ -583,7 +591,26 @@ private:
     ev.setButton(button);
     ev.setModifiers(mods);
     ev.setPointerType(m_pointerType);
+    if (m_targetWindow) {
+      ev.setWindow(m_targetWindow);
+      ev.setRepeat(ui::Manager::kInjectedEventRepeat);
+    }
     queue(ev);
+  }
+
+  // Mouse events for a widget in a window with its own native window
+  // (e.g. a floating panel) go to that window, in its coordinates.
+  void targetDisplayOf(ui::Widget* widget)
+  {
+    ui::Display* display = (widget ? widget->display() : nullptr);
+    if (display && display != ui::Manager::getDefault()->display())
+      m_targetWindow = base::AddRef(display->nativeWindow());
+  }
+
+  static FloatingPanels* floatingPanels()
+  {
+    MainWindow* mainWindow = App::instance()->mainWindow();
+    return (mainWindow ? mainWindow->floatingPanels() : nullptr);
   }
 
   // The UI sends kSetCursorMessage / updates the widget under the mouse
@@ -620,6 +647,7 @@ private:
     findWidgets(ui::Manager::getDefault(), sel, found);
     if (sel.nth < 0 || sel.nth >= int(found.size()))
       throw std::runtime_error("widget not found (matches: " + std::to_string(found.size()) + ")");
+    targetDisplayOf(found[sel.nth]);
     setResult("widget", Json::object{ { "cls", demangle(typeid(*found[sel.nth]).name()) },
                                       { "text", found[sel.nth]->text() },
                                       { "rect", rectToJson(found[sel.nth]->bounds()) } });
@@ -638,6 +666,17 @@ private:
                        pointer == "pen"    ? os::PointerType::Pen :
                        pointer == "eraser" ? os::PointerType::Eraser :
                                              os::PointerType::Mouse);
+    }
+    // {"window": "colorbar"} = coordinates are in the window of that
+    // floating panel.
+    m_targetWindow.reset();
+    if (cmd["window"].is_string()) {
+      FloatingPanels* floating = floatingPanels();
+      ui::Window* win = (floating ? floating->window(floating->panel(cmd["window"].string_value())) :
+                                    nullptr);
+      if (!win || !win->ownDisplay())
+        throw std::runtime_error("no window for '" + cmd["window"].string_value() + "'");
+      m_targetWindow = base::AddRef(win->display()->nativeWindow());
     }
 
     if (op == "ping") {
@@ -682,6 +721,41 @@ private:
                                     { "enabled", w->isEnabled() },
                                     { "rect", rectToJson(w->bounds()) } });
       setResult("matches", arr);
+    }
+    else if (op == "panels") {
+      // Panels in their own windows (Color bar, Timeline, Tool bar, Context bar).
+      FloatingPanels* floating = floatingPanels();
+      Json::object panels;
+      for (const char* id : { "colorbar", "timeline", "toolbar", "contextbar" }) {
+        ui::Widget* panel = (floating ? floating->panel(id) : nullptr);
+        if (!panel)
+          continue;
+        ui::Window* win = floating->window(panel);
+        const bool open = (win && win->parent() != nullptr);
+        Json::object p{ { "floating", floating->isFloating(panel) },
+                        { "visible", !panel->hasFlags(ui::HIDDEN) },
+                        { "open", open },
+                        { "ownDisplay", open && win->ownDisplay() },
+                        { "rect", rectToJson(panel->bounds()) },
+                        { "frame", rectToJson(floating->nativeFrame(panel)) },
+                        { "parentWindow",
+                          panel->window() ? demangle(typeid(*panel->window()).name()) : "" } };
+        panels[id] = p;
+      }
+      setResult("panels", panels);
+      setResult("multipleDisplays", ui::get_multiple_displays());
+      MainWindow* mainWindow = App::instance()->mainWindow();
+      if (mainWindow) {
+        setResult("mainFrame", rectToJson(mainWindow->display()->nativeWindow()->frame()));
+        setResult("mainContent", rectToJson(mainWindow->display()->nativeWindow()->contentRect()));
+        setResult("scale", mainWindow->display()->scale());
+        setResult("workspace", rectToJson(mainWindow->getWorkspace()->bounds()));
+      }
+    }
+    else if (op == "customize_dock") {
+      // Layout > Customize (panel handles to drag panels around/out).
+      if (MainWindow* mainWindow = App::instance()->mainWindow())
+        mainWindow->setCustomizeDock(cmd["on"].bool_value());
     }
     else if (op == "touch_tap") {
       // A recognized multi-finger tap, as if it came from the touch screen.
@@ -858,6 +932,9 @@ private:
   std::deque<Step> m_steps;
   // Pointer type of the current command's mouse events ("pointer": "touch"/"pen"/"eraser").
   os::PointerType m_pointerType = os::PointerType::Mouse;
+  // Native window of the target (a panel in its own window), or none
+  // for the main window.
+  os::WindowRef m_targetWindow;
   Json m_id;
   Json m_result;
   std::string m_error;

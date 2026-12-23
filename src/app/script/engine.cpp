@@ -344,6 +344,8 @@ Engine::Engine() : L(luaL_newstate()), m_delegate(nullptr), m_printLastResult(fa
   lua_setglobal(L, "SpriteSheetDataFormat");
   setfield_integer(L, "JSON_HASH", SpriteSheetDataFormat::JsonHash);
   setfield_integer(L, "JSON_ARRAY", SpriteSheetDataFormat::JsonArray);
+  setfield_integer(L, "CHARACTER_JSON", SpriteSheetDataFormat::CharacterJson);
+  setfield_integer(L, "EFFECT_JSON", SpriteSheetDataFormat::EffectJson);
   lua_pop(L, 1);
 
   lua_newtable(L);

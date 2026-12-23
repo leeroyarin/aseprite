@@ -268,7 +268,7 @@
       <option id="model_sidebar_width" type="int" default="300" />
     </section>
     <section id="experimental">
-      <option id="multiple_windows" type="bool" default="false" />
+      <option id="multiple_windows" type="bool" default="true" />
       <option id="new_render_engine" type="bool" default="true" />
       <option id="new_blend" type="bool" default="true" />
       <option id="compose_groups" type="bool" default="false" />
@@ -429,6 +429,10 @@
       <option id="default_extension" type="std::string" default="&quot;png&quot;" />
       <option id="preview" type="bool" default="true" />
       <option id="sections" type="std::string" />
+    </section>
+    <section id="merge_effects">
+      <option id="effects" type="std::string" />
+      <option id="output" type="std::string" />
     </section>
     <section id="gif">
       <option id="show_alert" type="bool" default="true" />
@@ -640,6 +644,12 @@
       <option id="list_layers" type="bool" default="true" />
       <option id="list_frame_tags" type="bool" default="true" />
       <option id="list_slices" type="bool" default="true" />
+      <option id="character_name" type="std::string" />
+      <option id="effect_name" type="std::string" />
+      <option id="pivot_x" type="int" default="0" />
+      <option id="pivot_y" type="int" default="0" />
+      <option id="center_x" type="int" default="0" />
+      <option id="center_y" type="int" default="0" />
     </section>
     <section id="import_sprite_sheet">
       <option id="type" type="app::SpriteSheetType" default="app::SpriteSheetType::Rows" />

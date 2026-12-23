@@ -28,6 +28,7 @@
 #include "app/ui/dock.h"
 #include "app/ui/editor/editor.h"
 #include "app/ui/editor/editor_view.h"
+#include "app/ui/floating_panels.h"
 #include "app/ui/home_view.h"
 #include "app/ui/layout_selector.h"
 #include "app/ui/main_menu_bar.h"
@@ -141,6 +142,10 @@ void MainWindow::initialize()
   // shortcuts loaded above.
   m_timeline = std::make_unique<Timeline>(m_tooltipManager);
 
+  // Color bar, Timeline, Tool bar and Context bar can get their own
+  // windows (e.g. on another monitor).
+  m_floatingPanels = std::make_unique<FloatingPanels>(this);
+
   m_workspace->setTabsBar(m_tabsBar.get());
   m_workspace->BeforeViewChanged.connect(&MainWindow::onBeforeViewChange, this);
   m_workspace->ActiveViewChanged.connect(&MainWindow::onActiveViewChange, this);
@@ -202,6 +207,10 @@ void MainWindow::initialize()
 
 MainWindow::~MainWindow()
 {
+  // Panels in their own windows go back under MainWindow ownership.
+  if (m_floatingPanels)
+    m_floatingPanels->shutdown();
+
   m_timelineResizeConn.disconnect();
   m_colorBarResizeConn.disconnect();
   m_saveDockLayoutConn.disconnect();
@@ -392,6 +401,11 @@ void MainWindow::popTimeline()
 
 void MainWindow::setDefaultLayout()
 {
+  // The default layouts dock every panel (also the ones in their own
+  // windows).
+  if (m_floatingPanels)
+    m_floatingPanels->releaseAll();
+
   m_timelineResizeConn.disconnect();
   m_colorBarResizeConn.disconnect();
 
@@ -447,6 +461,9 @@ void MainWindow::setDefaultLayout()
 
 void MainWindow::setMirroredDefaultLayout()
 {
+  if (m_floatingPanels)
+    m_floatingPanels->releaseAll();
+
   m_timelineResizeConn.disconnect();
   m_colorBarResizeConn.disconnect();
 
@@ -484,6 +501,12 @@ void MainWindow::loadUserLayout(const Layout* layout)
 void MainWindow::setCustomizeDock(bool enable)
 {
   m_customizableDock->setCustomizing(enable);
+}
+
+void MainWindow::onFloatingPanelsChanged()
+{
+  configureWorkspaceLayout();
+  invalidate();
 }
 
 void MainWindow::dataRecoverySessionsAreReady()
@@ -531,6 +554,12 @@ void MainWindow::onResize(ui::ResizeEvent& ev)
     else {
       setDefaultLayout();
     }
+
+    // Panels that were in their own windows in the last session.
+    ui::execute_from_ui_thread([this] {
+      if (m_floatingPanels)
+        m_floatingPanels->restore();
+    });
   }
 
   os::Window* nativeWindow = (display() ? display()->nativeWindow() : nullptr);
@@ -755,9 +784,12 @@ void MainWindow::configureWorkspaceLayout()
   m_contextBar->setVisible(isDoc && (m_mode == NormalMode || m_mode == ContextBarAndTimelineMode));
 
   // Configure timeline
-  if (m_timeline && m_timeline->parent()) {
-    m_timelineResizeConn = dynamic_cast<Dock*>(m_timeline->parent())
-                             ->Resize.connect(&MainWindow::saveTimelineConfiguration, this);
+  if (auto* timelineDock = (m_timeline ? dynamic_cast<Dock*>(m_timeline->parent()) : nullptr)) {
+    m_timelineResizeConn = timelineDock->Resize.connect(&MainWindow::saveTimelineConfiguration,
+                                                        this);
+  }
+  else {
+    m_timelineResizeConn.disconnect(); // In its own window
   }
 
   m_timeline->setVisible(isDoc && (m_mode == NormalMode || m_mode == ContextBarAndTimelineMode) &&
@@ -768,10 +800,18 @@ void MainWindow::configureWorkspaceLayout()
   }
 
   layout();
+
+  // Show/hide the windows of floating panels like their panels.
+  if (m_floatingPanels)
+    m_floatingPanels->syncVisibility();
 }
 
 void MainWindow::saveTimelineConfiguration()
 {
+  // Its window size isn't a dock splitter position.
+  if (m_floatingPanels && m_floatingPanels->isFloating(m_timeline.get()))
+    return;
+
   const auto& pref = Preferences::instance();
   const gfx::Rect timelineBounds = m_timeline->bounds();
   const gfx::Rect workspaceBounds = m_customizableDock->center()->center()->bounds();
@@ -795,6 +835,9 @@ void MainWindow::saveTimelineConfiguration()
 
 void MainWindow::saveColorBarConfiguration()
 {
+  if (m_floatingPanels && m_floatingPanels->isFloating(m_colorBar.get()))
+    return;
+
   set_config_double(kLegacyLayoutMainWindowSection,
                     kLegacyLayoutColorBarSplitter,
                     m_colorBar->bounds().w);

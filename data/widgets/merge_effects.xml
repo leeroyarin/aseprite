@@ -1,0 +1,36 @@
+<!-- Aseprite 2.0 -->
+<!-- Copyright (C) 2026 Aseprite 2.0 contributors -->
+<gui>
+  <window id="merge_effects" text="@.title" minwidth="420">
+    <vbox expansive="true">
+      <grid columns="2" expansive="true">
+        <label text="@.effects" />
+        <hbox cell_align="horizontal">
+          <view id="effects_view" expansive="true" minheight="80" tooltip="@.effects_tooltip">
+            <listbox id="effects_list" />
+          </view>
+          <vbox>
+            <button id="add_effects" text="@.add" minwidth="60" />
+            <button id="remove_effect" text="@.remove" minwidth="60" />
+          </vbox>
+        </hbox>
+
+        <label text="@.result" />
+        <view id="result_view" cell_align="horizontal" expansive="true" minheight="80">
+          <vbox id="result_list" />
+        </view>
+
+        <label text="@.output" for="output_file" />
+        <filename id="output_file" cell_align="horizontal" tooltip="@.output_tooltip" />
+      </grid>
+      <label id="status" text="" />
+      <hbox>
+        <boxfiller />
+        <hbox homogeneous="true">
+          <button id="merge_button" text="@.merge" magnet="true" minwidth="60" />
+          <button text="@general.cancel" closewindow="true" minwidth="60" />
+        </hbox>
+      </hbox>
+    </vbox>
+  </window>
+</gui>

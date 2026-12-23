@@ -19,6 +19,7 @@
 #include "doc/object_id.h"
 #include "doc/object_version.h"
 #include "gfx/fwd.h"
+#include "gfx/point.h"
 #include "gfx/rect.h"
 
 #include <iosfwd>
@@ -39,6 +40,13 @@ namespace app {
 
 class Context;
 class Doc;
+
+// Default "character.name" for SpriteSheetDataFormat::CharacterJson: the
+// file title up to the first '-' ("Cadence-Basic_Animation" -> "Cadence").
+std::string default_character_name(const std::string& docFilename);
+// The file title after the first '-' ("Cadence-Slash" -> "Slash"), or the
+// whole title.
+std::string default_effect_name(const std::string& docFilename);
 
 class DocExporter {
 public:
@@ -80,6 +88,10 @@ public:
   void setListLayers(bool value) { m_listLayers = value; }
   void setListLayerHierarchy(bool value) { m_listLayerHierarchy = value; }
   void setListSlices(bool value) { m_listSlices = value; }
+  void setCharacterName(const std::string& name) { m_characterName = name; }
+  void setEffectName(const std::string& name) { m_effectName = name; }
+  void setAnimationPivot(const gfx::Point& pivot) { m_animationPivot = pivot; }
+  void setAnimationCenter(const gfx::Point& center) { m_animationCenter = center; }
 
   void addImage(Doc* doc, const doc::ImageRef& image);
 
@@ -118,6 +130,11 @@ private:
                      base::task_token& token) const;
   void trimTexture(const Samples& samples, doc::Sprite* texture) const;
   void createDataFile(const Samples& samples, std::ostream& os, doc::Sprite* texture);
+  void createCharacterDataFile(const Samples& samples, std::ostream& os, doc::Sprite* texture);
+  void createEffectDataFile(const Samples& samples, std::ostream& os, doc::Sprite* texture);
+  void writeFrameFields(std::ostream& os, const Sample& sample, const std::string& indent) const;
+  void writeMetaData(std::ostream& os, doc::Sprite* texture);
+  std::string formattedTagName(const Doc* doc, const doc::Tag* tag) const;
 
   class Item {
   public:
@@ -174,6 +191,10 @@ private:
   bool m_listLayers;
   bool m_listLayerHierarchy;
   bool m_listSlices;
+  std::string m_characterName;
+  std::string m_effectName;
+  gfx::Point m_animationPivot;  // Where a target (overlay, other character) attaches
+  gfx::Point m_animationCenter; // Point of this animation placed on a target's pivot
   Items m_documents;
 
   // Buffers used

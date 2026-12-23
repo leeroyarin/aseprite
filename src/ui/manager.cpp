@@ -445,7 +445,8 @@ void Manager::generateMessagesFromOSEvents()
     // of the OS (it carries the native window; events injected by the test
     // server carry none), so a person moving their own mouse over the window
     // cannot disturb a running UI test.
-    if (s_ignoreNativeInput && osEvent.window()) {
+    if (s_ignoreNativeInput && osEvent.window() &&
+        osEvent.repeat() != kInjectedEventRepeat) {
       switch (osEvent.type()) {
         case os::Event::MouseEnter:
         case os::Event::MouseLeave:
@@ -1470,6 +1471,11 @@ void Manager::_openWindow(Window* window, bool center)
       bool changeFrame;
       if (!window->lastNativeFrame().isEmpty()) {
         frame = window->lastNativeFrame();
+        // The remembered frame never cuts off content the window needs
+        // now (e.g. Layer Properties of a Smart Object has more rows than
+        // the last time it was opened for a regular layer).
+        frame.w = std::max(frame.w, window->bounds().w * scale);
+        frame.h = std::max(frame.h, window->bounds().h * scale);
         changeFrame = true;
       }
       else {

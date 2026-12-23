@@ -10,7 +10,16 @@
 
 namespace app {
 
-enum class SpriteSheetDataFormat { JsonHash, JsonArray, Default = JsonHash };
+// CharacterJson and EffectJson (Aseprite 2.0) group frames by tag nesting
+// (base > persona > variant) under a "character" / "effect" object; see
+// docs/aseprite2/PLAN.md. Values are stored as ints in preferences: append.
+enum class SpriteSheetDataFormat {
+  JsonHash,
+  JsonArray,
+  CharacterJson,
+  EffectJson,
+  Default = JsonHash
+};
 
 } // namespace app
 

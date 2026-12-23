@@ -32,8 +32,10 @@
 #include "app/tx.h"
 #include "app/ui/best_fit_criteria_selector.h"
 #include "app/ui/color_button.h"
+#include "app/ui/floating_panels.h"
 #include "app/ui/main_window.h"
 #include "app/ui/pref_widget.h"
+#include "app/ui/preview_editor.h"
 #include "app/ui/rgbmap_algorithm_selector.h"
 #include "app/ui/sampling_selector.h"
 #include "app/ui/separator_in_view.h"
@@ -1084,7 +1086,22 @@ public:
     }
 
     // Probably it's safe to switch this flag in runtime
-    ui::set_multiple_displays(m_pref.experimental.multipleWindows());
+    const bool multipleWindows = m_pref.experimental.multipleWindows();
+    if (multipleWindows != ui::get_multiple_displays()) {
+      MainWindow* mainWin = App::instance()->mainWindow();
+      // Panels in their own windows need the multiple windows mode.
+      if (!multipleWindows && mainWin && mainWin->floatingPanels())
+        mainWin->floatingPanels()->dockAll();
+
+      ui::set_multiple_displays(multipleWindows);
+
+      // Reopen the Preview so it moves into (or out of) its own window.
+      if (auto* preview = (mainWin ? mainWin->getPreviewEditor() : nullptr);
+          preview && preview->isVisible()) {
+        preview->setPreviewEnabled(false);
+        preview->setPreviewEnabled(true);
+      }
+    }
 
     if (reset_screen)
       updateScreenScaling();

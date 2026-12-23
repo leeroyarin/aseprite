@@ -32,6 +32,7 @@ class ContextBar;
 class DevConsoleView;
 class DocView;
 class Dock;
+class FloatingPanels;
 class HomeView;
 class INotificationDelegate;
 class Layout;
@@ -97,6 +98,10 @@ public:
   void loadUserLayout(const Layout* layout);
   Dock* customizableDock() { return m_customizableDock; }
   void setCustomizeDock(bool enable);
+
+  // Panels in their own windows (Aseprite 2.0).
+  FloatingPanels* floatingPanels() { return m_floatingPanels.get(); }
+  void onFloatingPanelsChanged();
 
   // When crash::DataRecovery finish to search for sessions, this
   // function is called.
@@ -165,6 +170,10 @@ private:
   obs::scoped_connection m_colorBarResizeConn;
   obs::scoped_connection m_saveDockLayoutConn;
   bool m_firstResize = true;
+
+  // Last member: destroyed first (takes the panels out of their
+  // windows before the panels are destroyed).
+  std::unique_ptr<FloatingPanels> m_floatingPanels;
 };
 
 } // namespace app

@@ -128,6 +128,120 @@ With Loop off, the tag plays once and holds through the range. Outside explicit 
 layer uses its ordinary source mapping unless a legacy open-ended cue applies. A new state
 with the same start replaces the previous one. Overlapping ranges are rejected.
 
+### Character JSON sprite-sheet format (Arin, 2026-12-15)
+
+Export Sprite Sheet > Output > JSON Data has a third format, **Character (Base-Variant)**. It is also available as `SpriteSheetDataFormat.CHARACTER_JSON` in Lua and `--format character-json` on the CLI.
+
+**File > Export > Export Character Animation** (`ExportCharacterAnimation`, `cmd_export_character_animation.cpp`) is its own export type:
+- the same dialog, titled "Export Character Animation", with this format selected;
+- image and JSON data turned on; with no earlier sprite-sheet output for the sprite they default to `<sprite>.png` / `<sprite>.json` next to it;
+- it shares the sprite's sprite-sheet settings with Export Sprite Sheet, as Export Tileset does.
+
+It writes `{ "character": {...}, "meta": {...} }`:
+- `character.name`:
+  - set in the dialog's Character field, or the `characterName` param;
+  - when empty, the file title up to the first `-` (`Cadence-Basic_Animation` → `Cadence`).
+- `character.isPlayable`: `true` when a base animation has three levels (personas), else `false` (Arin, 2026-12-16).
+- `character.animation_pivot`: `{x, y}`, from the dialog's Pivot fields or the `pivotX` / `pivotY` params. Default 0,0.
+- `character.base_animation[]`:
+  - each entry is `{ base_animation_name, variant_animation[] }`;
+  - each variant is `{ variant_animation_name, animations[] }`;
+  - `animations[]` holds the usual frame entries (filename, frame, rotated, trimmed, spriteSourceSize, sourceSize, duration).
+- **Grouping by nesting (Arin, 2026-12-16):** a tag that covers other tags, i.e. is drawn above them in the timeline, is the **base**, and each tag inside it is a **variant**.
+  - "Covers": its frame range contains the other tag's range and it comes first in `sprite->tags()`, which is the timeline's stacking order (by first frame, longer first; for an identical range, the one created first).
+  - A variant named `<base>-X` drops the prefix: `Hit-Heavy` inside `Hit` → `Heavy`.
+  - Base frames no inner tag covers form its `Default` variant, listed where its first frame falls.
+  - Tags that only partly overlap are not nested; each stands on its own.
+- **Three levels: base > persona > variant (Arin, 2026-12-16).** When tags inside a base have tags of their own:
+  - the top tag is the base (`Attack`);
+  - the tags inside it are **personas** (`Garen`, `Hiroto`);
+  - the tags inside those are the personas' variants (`Harmony`, `Rhythm`, `Beat`).
+  - That base entry has `"persona": [ { "persona_name", "variant_animation": [...] } ]` **instead of** `variant_animation`.
+  - **When the character is playable, every base has the persona level (Arin, 2026-12-16).** A base without personas of its own puts its variants under one `"persona_name": "Default"` entry, and has no `variant_animation` of its own. That includes `Untagged`.
+  - Only when no exported base has personas (`isPlayable: false`) does a base keep `variant_animation` directly.
+  - Prefixes drop the same way: `Attack-Hiroto` → persona `Hiroto`; `Garen-Rhythm` → variant `Rhythm`.
+  - Persona frames no variant covers form its `Default` variant. Base frames no persona covers form a `Default` persona.
+  - Tags nested deeper are variants of their persona.
+  - "Inside" uses the nearest covering tag: the latest earlier tag in `sprite->tags()` whose range contains it.
+- **Grouping of a tag on its own** (nothing covers it, it covers nothing):
+  - its name (after the tag-name format) is split at the first `-`: `Hit-Heavy` → base `Hit`, variant `Heavy`;
+  - a name without `-` gets the variant `Default`.
+- Bases and variants keep timeline order. Identical names merge. Tags with no exported frame are left out.
+- Frames in no tag go under `Untagged` / `Default`.
+- An export limited to one tag keeps that tag, the tags covering it and the tags inside it.
+- **Filenames (Arin, 2026-12-16):** each frame is named after its variant animation, `<variant>-<index>` (`Heavy-0`), or the persona's / base's name for a `Default` variant (`Garen-0`, `Idle-0`). Variants with the same name under different personas give the same filenames; the JSON nesting tells them apart. The Item Filename format is ignored, and the dialog hides that field for this format.
+- **`meta`:** exactly what JSON Hash/Array write.
+- **Remembered:** name, pivot and format are saved per sprite (`sprite_sheet.character_name`, `pivot_x`, `pivot_y`).
+
+### Special effects: Effect JSON and Merge Effects (Arin, 2026-12-16; merge reworked 2026-12-23)
+
+The character's **`animation_pivot`** is where something attaches to it. An effect's **`animation_center`** is the point of the effect placed on that pivot. The center is for effects only: Character JSON has no center.
+
+**File > Export > Export Special Effect** (`ExportSpecialEffect`, `cmd_export_special_effect.cpp`):
+- The Export Sprite Sheet dialog with the fourth data format **Effect (Base-Variant)** selected (`SpriteSheetDataFormat.EFFECT_JSON`, `--format effect-json`).
+- Image and JSON are turned on, with the same defaults as Export Character Animation.
+- The dialog row shows Character, **Effect**, **Pivot** and **Center**. The Character format shows Character and Pivot and hides Effect and Center.
+- An effect is exported **for one character** (Arin, 2026-12-19): Character is the name, and Pivot is that character's point where the effect's center lands.
+- Params / per-sprite prefs: `effectName` / `sprite_sheet.effect_name`, `centerX` / `centerY` / `center_x` / `center_y`.
+- It writes `{ "effect": { "name", "animation_center", "character": [...], "states": [...] }, "meta" }`.
+  - `name`: the Effect field; empty means the file title after the first `-` (`Cadence-Slash` → `Slash`).
+  - **`character` is an array** with one entry per character: `{ "name", "animation_pivot", "offset" }`.
+    - An export writes one entry: the Character field (empty means the title before the first `-`), the Pivot, and `offset = animation_pivot − animation_center`.
+    - The game draws the effect at `offset` in that character's sprite space.
+    - Effects exported for several characters are combined by **Merge Effects** (below), or by Arin's own script.
+  - **`states`** (Arin, 2026-12-19): an effect has no base/persona/variant levels. Each tag is a state `{ "state_name", "animations": [frames] }`.
+    - States are in timeline order, and identical names merge. Nested tags are states too.
+    - Frames no tag covers form a `Default` state. A one-tag export has only that state.
+    - Frames are named `<state>-<index in tag>`.
+  - There is no `isPlayable` and no `animation_pivot`.
+
+**File > Export > Merge Effects...** (`MergeEffects`, `cmd_merge_effects.cpp`, `data/widgets/merge_effects.xml`). It replaced Merge Character Effects on 2026-12-23. Arin: "the merge should have been for multiple effects … different effect will have different characters".
+- **Pivot vs center:** the Pivot typed at export is the character's base pivot. The Center is the effect's transform point.
+- **Input:** Export Special Effect JSONs, or an already-merged file (its `effects` are read again).
+- **Output:** one JSON:
+  `{ "effects": [ { "name", "animation_center", "image", "size", "character": [ { "name", "animation_pivot", "offset" } ], "states": [...] } ], "sources": [ { "name", "file" } ] }`.
+  - **Same effect name = one effect.** The first export of it gives `animation_center`, `image`, `size` and `states`. Every export adds its `character` entries.
+    - A character already in the list is replaced by the later export.
+    - `offset` is recomputed as `animation_pivot − animation_center` of the effect (the same value when the centers agree).
+    - If a later export has other states or frame counts, the first export's frames are kept and a warning is shown (status line / console).
+  - **Different names** stay separate entries, in the order they first appear.
+  - `image` and `sources[].file` are relative to the output folder (absolute when on another drive). A source with several effects has `name` as an array.
+  - There is no `meta`. Keys are written in the exports' order (`write_json` with a fixed key rank, because json11 sorts keys).
+- **Dialog:** Effect JSONs (Add… / Remove); a **Result** preview, one line per effect (`Slash: Cadence, Minnie`); Output JSON (default `effects-merged.json` next to the first file); a status line; Merge.
+  - The last effects and output are remembered (global `merge_effects.effects` `;`-joined, `merge_effects.output`).
+  - A file without `effect` or `effects` stops the merge, and nothing is written.
+- **Lua / batch:** `app.command.MergeEffects{ ui=false, effects="a.json;b.json", output=... }`.
+
+### Panels and dialogs in their own windows, multi-monitor (Arin, 2026-12-15)
+
+Every dialog, extension pop-up (Lua `Dialog`), the Preview, and the four main panels (Palette = `colorbar`,
+Timeline, Tools = `toolbar`, Tool Options = `contextbar`) can live in their own OS window on any monitor.
+- `experimental.multiple_windows` now defaults to **on**. Preferences > General "one window" turns it off and docks every panel back.
+- **Separate a panel**:
+  - Customize the layout, then drag the panel's handle out of the main window and release it.
+  - Or right-click the handle > **Separate Window**.
+  - Or `app.command.SeparatePanel{ panel=..., separate=true|false|toggle, side=..., x=..., y=... }`.
+- **Dock it back**:
+  - Close its window.
+  - Drag its title bar to an edge of the main window's workspace (Windows only; the edge is highlighted).
+  - Run `SeparatePanel{separate=false}`.
+  - Reset or Default layout also docks everything.
+- **While a panel floats**, an invisible placeholder with the same id keeps its place and size in the dock.
+  - User layouts stay complete, and switching layouts keeps floating panels floating.
+- **Visibility**: a floating window hides when its panel would be hidden (no document, Tab = editor only) and comes back at its saved frame.
+- **Persistence**: floating state and frames are restored on restart (`FloatingPanel:<id>` in aseprite.ini).
+- **Implementation**: `app/ui/floating_panels.{h,cpp}`, `Dock::Replace`, tear-off in `Dock::onProcessMessage`. laf is unchanged.
+
+### Enter confirms name dialogs (Arin, 2026-12-15)
+
+In dialogs whose main job is typing a name, **Enter** confirms and **Esc** cancels, with the text field focused and selected on open:
+- Save Version;
+- Mark a Problem;
+- Easymetric New object and Start from a block;
+- Smart Object New animation state.
+
+Pattern: `okButton.setFocusMagnet(true)` plus focusing the entry in the window's `Open` signal (the Manager focuses the magnet on open). New dialogs of this kind must follow it.
+
 ### Pen-first touch input (Arin, 2026-12-15)
 
 On a touch screen with a pen, **pen mode** makes only the pen draw.

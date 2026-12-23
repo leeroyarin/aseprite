@@ -59,6 +59,12 @@ public:
 
   void undock(ui::Widget* widget);
 
+  // Puts newWidget exactly where oldWidget is docked (same side and
+  // the same user-defined size). Used to leave a placeholder in the
+  // dock while a panel lives in its own window. Returns false if
+  // oldWidget isn't docked in a Dock.
+  static bool Replace(ui::Widget* oldWidget, ui::Widget* newWidget);
+
   Dock* subdock(int side);
 
   Dock* top() { return subdock(ui::TOP); }
@@ -124,6 +130,10 @@ private:
 
   // True when we're dragging a widget to attempt to dock it somewhere else.
   bool m_dragging = false;
+
+  // True while a dragged panel is outside the main window: dropping it
+  // there puts the panel in its own window (Aseprite 2.0).
+  bool m_tearOff = false;
   std::unique_ptr<DropzonePlaceholder> m_dropzonePlaceholder;
 };
 

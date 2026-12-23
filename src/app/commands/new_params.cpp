@@ -133,6 +133,14 @@ void Param<app::SpriteSheetDataFormat>::fromString(const std::string& value)
   if (base::utf8_icmp(value, "JsonArray") == 0 || base::utf8_icmp(value, "json-array") == 0 ||
       base::utf8_icmp(value, "json_array") == 0)
     setValue(app::SpriteSheetDataFormat::JsonArray);
+  else if (base::utf8_icmp(value, "CharacterJson") == 0 ||
+           base::utf8_icmp(value, "character-json") == 0 ||
+           base::utf8_icmp(value, "character_json") == 0)
+    setValue(app::SpriteSheetDataFormat::CharacterJson);
+  else if (base::utf8_icmp(value, "EffectJson") == 0 ||
+           base::utf8_icmp(value, "effect-json") == 0 ||
+           base::utf8_icmp(value, "effect_json") == 0)
+    setValue(app::SpriteSheetDataFormat::EffectJson);
   else
     setValue(app::SpriteSheetDataFormat::JsonHash);
 }

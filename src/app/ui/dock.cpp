@@ -16,6 +16,7 @@
 #include "app/modules/gfx.h"
 #include "app/pref/preferences.h"
 #include "app/ui/dockable.h"
+#include "app/ui/floating_panels.h"
 #include "app/ui/layout_selector.h"
 #include "app/ui/main_window.h"
 #include "app/ui/skin/skin_theme.h"
@@ -266,6 +267,26 @@ void Dock::undock(Widget* widget)
   }
 }
 
+// static
+bool Dock::Replace(ui::Widget* oldWidget, ui::Widget* newWidget)
+{
+  ASSERT(oldWidget && newWidget && oldWidget != newWidget);
+  auto* dock = dynamic_cast<Dock*>(oldWidget->parent());
+  if (!dock || newWidget->parent())
+    return false;
+
+  for (int i = 0; i < kSides; ++i) {
+    if (dock->m_sides[i] == oldWidget) {
+      // Keep m_sizes[i] (the user-defined size of this side).
+      dock->replaceChild(oldWidget, newWidget);
+      dock->m_sides[i] = newWidget;
+      dock->m_aligns[i] = dock->calcAlign(i);
+      return true;
+    }
+  }
+  return false;
+}
+
 int Dock::whichSideChildIsDocked(const ui::Widget* widget) const
 {
   for (int i = 0; i < kSides; ++i)
@@ -296,6 +317,16 @@ int Dock::GetSide(Widget* widget)
 // static
 void Dock::SetSide(Widget* widget, int side)
 {
+  // A panel in its own window comes back to the main window at the
+  // requested side (e.g. Timeline > position buttons).
+  if (auto* mainWindow = App::instance()->mainWindow()) {
+    if (auto* floating = mainWindow->floatingPanels();
+        floating && floating->isFloating(widget)) {
+      floating->dockBack(widget, side);
+      return;
+    }
+  }
+
   if (auto* dock = dynamic_cast<Dock*>(widget->parent())) {
     auto* root = dock;
     while (auto* parent = dynamic_cast<Dock*>(root->parent()))
@@ -533,6 +564,24 @@ bool Dock::onProcessMessage(ui::Message* msg)
           if (!m_dropzonePlaceholder)
             m_dropzonePlaceholder.reset(new DropzonePlaceholder(m_hit.widget, pos));
 
+          // Dragged out of the main window: dropping it there gives the
+          // panel its own window (which can go to another monitor).
+          const bool outside = (!display()->bounds().contains(pos) &&
+                                FloatingPanels::CanFloat(m_hit.widget));
+          if (outside != m_tearOff) {
+            m_tearOff = outside;
+            if (m_tearOff) {
+              if (m_dropzonePlaceholder->parent()) {
+                auto* placeholderDock = dynamic_cast<Dock*>(m_dropzonePlaceholder->parent());
+                placeholderDock->undock(m_dropzonePlaceholder.get());
+              }
+              m_hit.targetSide = -1;
+              layout();
+            }
+          }
+          if (m_tearOff)
+            break;
+
           auto dockedAt = parentDock->whichSideChildIsDocked(m_hit.widget);
           const auto& bounds = parentDock->bounds();
 
@@ -634,7 +683,36 @@ bool Dock::onProcessMessage(ui::Message* msg)
             top.Click.connect([&] { redockWidget(widgetDock, dockableWidget, ui::TOP); });
             bottom.Click.connect([&] { redockWidget(widgetDock, dockableWidget, ui::BOTTOM); });
 
+            // Aseprite 2.0: put the panel in its own window.
+            MenuSeparator separator;
+            MenuItem separateWindow(Strings::dock_separate_window());
+            if (FloatingPanels::CanFloat(dockableWidget)) {
+              menu.addChild(&separator);
+              menu.addChild(&separateWindow);
+            }
+            const gfx::Point menuScreenPos = display()->nativeWindow()->pointToScreen(
+              mouseMessage->position());
+            separateWindow.Click.connect([dockableWidget, menuScreenPos] {
+              // After the menu loop ends.
+              ui::execute_from_ui_thread([dockableWidget, menuScreenPos] {
+                if (auto* floating = App::instance()->mainWindow()->floatingPanels())
+                  floating->floatPanel(dockableWidget, menuScreenPos);
+              });
+            });
+
             menu.showPopup(mouseMessage->position(), display());
+            return false;
+          }
+          else if (m_dragging && m_tearOff) {
+            const gfx::Point screenPos = display()->nativeWindow()->pointToScreen(
+              mouseMessage->position());
+            m_dropzonePlaceholder = nullptr;
+            m_dragging = false;
+            m_tearOff = false;
+            m_hit = Hit();
+            invalidate();
+            if (auto* floating = App::instance()->mainWindow()->floatingPanels())
+              floating->floatPanel(dockableWidget, screenPos);
             return false;
           }
           else if (m_hit.targetSide > 0 && m_dragging) {
@@ -649,6 +727,7 @@ bool Dock::onProcessMessage(ui::Message* msg)
 
         m_dropzonePlaceholder = nullptr;
         m_dragging = false;
+        m_tearOff = false;
 
         // Call UserResizedDock signal after resizing a Dock splitter
         if (m_hit.sideIndex >= 0)
