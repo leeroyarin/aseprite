@@ -1,3 +1,20 @@
+## 2026-12-23 (later) — Merge Effects writes one `effect` object, not an `effects` list (Claude Opus 5.5), `Aseprite-2.0`, installed
+
+Arin: "the effects shouldn't have an array, but it should have a property only". Arin chose "One effect object": the merged file has the shape of a single Export Special Effect file, whose `character` list has every character.
+- `cmd_merge_effects.cpp`:
+  - `merge_effects()` now writes `{ effect, meta }`; there is no `sources`.
+  - A file of another effect name is refused (`[merge_effects] other_effect`), and the dialog's Merge is disabled with the message in the status line.
+  - The old `{ effects: [...] }` files are still read; their image and size become meta.
+  - The "other frames" warning compares state names and frame counts only (not the sheet size).
+  - The default output is `<first file title>-merged.json`.
+- Tests:
+  - `merge_effects.lua` rewritten **OK** (shape, replaced character, offsets, meta.image relative, another effect refused, re-merge, legacy list, other frames, non-effect file, key order);
+  - `export_effect_json.lua`, `export_character_json.lua` **OK**;
+  - `export_effect_test.py` **22/22** (Spark refused, then Remove → merge);
+  - `export_character_json_test.py` **24/24**.
+- Arin's `attack-minornotes-minniesecond.json` + the old-format `attackeffects-minornotes-merged.json` were merged into the scratchpad: one `effect`, Minnie, with `meta`.
+- `graphify` is still not on PATH.
+
 ## 2026-12-23 — Merge Effects replaces Merge Character Effects (Claude Opus 5.5), `Aseprite-2.0`, uncommitted
 
 Arin: "The merge should have been for multiple effects … when merging the multiple effects the character was supposed to be added to the list since different effect will have different characters". Arin chose "Effects list" as the output and "Replace" for the old merge. The export's Pivot = the character's base pivot and Center = the effect's transform point, which already matched.

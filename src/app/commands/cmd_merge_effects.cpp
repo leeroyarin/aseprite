@@ -34,16 +34,16 @@
 
 // File > Export > Merge Effects (Aseprite 2.0).
 //
-// Reads JSONs written by Export Special Effect (or by an earlier merge) and
-// writes one JSON with every effect:
-//   { "effects": [ { "name", "animation_center", "image", "size",
-//                    "character": [ { "name", "animation_pivot", "offset" } ],
-//                    "states": [ { "state_name", "animations" } ] } ],
-//     "sources": [ { "name", "file" } ] }
-// Exports of the same effect (same name) for different characters become one
-// effect: the first export gives the center, image, size and states, and each
-// export adds its characters. offset = animation_pivot - animation_center.
-// See docs/aseprite2/PLAN.md.
+// Reads JSONs of one effect written by Export Special Effect for different
+// characters (or by an earlier merge) and writes one JSON with the shape of an
+// export, whose "character" list has every character:
+//   { "effect": { "name", "animation_center",
+//                 "character": [ { "name", "animation_pivot", "offset" } ],
+//                 "states": [ { "state_name", "animations" } ] },
+//     "meta": { ... "image", "size" ... } }
+// The first file gives the center, states and meta; each file adds its
+// characters. offset = animation_pivot - animation_center. Files of another
+// effect are refused. See docs/aseprite2/PLAN.md.
 
 namespace app {
 
@@ -78,11 +78,15 @@ Json point(int x, int y)
 int key_rank(const std::string& key)
 {
   static const char* order[] = {
-    "effects", "sources", "name", "animation_center", "image", "size", "character",
-    "animation_pivot", "offset", "file", "states", "state_name", "animations",
+    "effect", "meta", "name", "animation_center", "character", "animation_pivot", "offset",
+    "states", "state_name", "animations",
     "filename", "frame", "rotated", "trimmed", "spriteSourceSize", "sourceSize", "duration",
+    "app", "version", "image", "format", "size", "scale", "frameTags", "layers", "slices",
+    "from", "to", "direction", "repeat", "group", "opacity", "blendMode", "color", "data",
+    "cels", "keys", "bounds", "center", "pivot",
     "x", "y", "w", "h"
   };
+
   for (int i = 0; i < int(sizeof(order) / sizeof(order[0])); ++i)
     if (key == order[i])
       return i;
@@ -167,14 +171,16 @@ void write_json(std::ostream& os, const Json& v, const std::string& indent)
   os << v.dump(); // string, bool, null
 }
 
-// One effect read from a file. "image" is still relative to "filename".
+// One effect read from a file. "meta.image" is still relative to "filename".
 struct EffectEntry {
   std::string filename;
-  Json effect; // { name, animation_center, image, size, character[], states[] }
+  Json effect; // { name, animation_center, character[], states[] }
+  Json meta;   // { app, version, image, format, size, ... }
 };
 
-// Reads an Export Special Effect JSON ({ "effect", "meta" }) or a merged one
-// ({ "effects": [...] }).
+// Reads an Export Special Effect JSON or a merged one (same shape:
+// { "effect", "meta" }). The list written by the first Merge Effects version
+// ({ "effects": [...] }) is read too.
 bool load_effects(const std::string& fn, std::vector<EffectEntry>& out, std::string& error)
 {
   std::string raw;
@@ -194,9 +200,15 @@ bool load_effects(const std::string& fn, std::vector<EffectEntry>& out, std::str
   }
 
   if (root["effects"].is_array()) {
-    for (const Json& e : root["effects"].array_items())
-      if (e.is_object())
-        out.push_back(EffectEntry{ fn, e });
+    for (const Json& e : root["effects"].array_items()) {
+      if (!e.is_object())
+        continue;
+      Json::object effect = e.object_items();
+      Json::object meta{ { "image", effect["image"] }, { "size", effect["size"] } };
+      effect.erase("image");
+      effect.erase("size");
+      out.push_back(EffectEntry{ fn, effect, meta });
+    }
     return true;
   }
 
@@ -209,111 +221,90 @@ bool load_effects(const std::string& fn, std::vector<EffectEntry>& out, std::str
   // Older exports wrote "character" as a plain name.
   if (e["character"].is_string())
     e["character"] = Json::array{ Json::object{ { "name", e["character"] } } };
-  const Json& meta = root["meta"];
-  e["image"] = meta["image"];
-  e["size"] = meta["size"];
-  out.push_back(EffectEntry{ fn, e });
+  out.push_back(EffectEntry{ fn, e, root["meta"] });
   return true;
 }
 
-// Frame names of every state, to tell if two exports have the same frames.
-std::string frames_key(const Json& effect)
+// State names and frame counts, to tell if two exports have the same frames.
+std::string frames_key(const EffectEntry& entry)
 {
   std::string key;
-  for (const Json& state : effect["states"].array_items()) {
+  for (const Json& state : entry.effect["states"].array_items()) {
     key += state["state_name"].string_value() + ":";
     key += std::to_string(state["animations"].array_items().size()) + ";";
   }
-  return key + effect["size"].dump();
+  return key;
 }
 
 struct MergeResult {
   Json root;
-  std::vector<std::string> summary; // "Effect: Character, Character"
-  std::vector<std::string> notes;   // Warnings
+  std::string summary;            // "Effect: Character, Character"
+  std::vector<std::string> notes; // Warnings
 };
 
-// Groups the effects by name, in the order they first appear. The first export
-// of an effect gives its center, image, size and states; every export adds its
-// characters (a character already in the list is replaced by the later one).
-MergeResult merge_effects(const std::vector<EffectEntry>& entries,
-                          const std::vector<std::string>& files,
-                          const std::string& output)
+// Every file must be the same effect. The first one gives the center, the
+// states and "meta"; each file adds its characters (a character already in the
+// list is replaced by the later one). The result has the shape of one export.
+bool merge_effects(const std::vector<EffectEntry>& entries,
+                   const std::string& output,
+                   MergeResult& result,
+                   std::string& error)
 {
-  struct Group {
-    std::string name;
-    std::string framesKey;
-    Json::object effect;
-    Json::array characters;
-  };
-  std::vector<Group> groups;
-  MergeResult result;
+  result = MergeResult();
+  if (entries.empty()) {
+    error = Strings::merge_effects_no_effects();
+    return false;
+  }
 
+  const EffectEntry& first = entries.front();
+  const std::string name = first.effect["name"].string_value();
+  const std::string framesKey = frames_key(first);
   for (const EffectEntry& entry : entries) {
-    const std::string name = entry.effect["name"].string_value();
-    auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) {
-      return g.name == name;
-    });
-    if (it == groups.end()) {
-      Group g;
-      g.name = name;
-      g.framesKey = frames_key(entry.effect);
-      g.effect = entry.effect.object_items();
-      g.effect["image"] = rebase_path(entry.effect["image"].string_value(),
-                                      entry.filename,
-                                      output);
-      g.effect.erase("character");
-      groups.push_back(std::move(g));
-      it = groups.end() - 1;
+    const std::string other = entry.effect["name"].string_value();
+    if (other != name) {
+      error = Strings::merge_effects_other_effect(base::get_file_name(entry.filename), other, name);
+      return false;
     }
-    else if (frames_key(entry.effect) != it->framesKey) {
+  }
+
+  Json::object effect = first.effect.object_items();
+  const Json& center = effect["animation_center"];
+  const int cx = center["x"].int_value();
+  const int cy = center["y"].int_value();
+
+  Json::array characters;
+  for (const EffectEntry& entry : entries) {
+    if (&entry != &first && frames_key(entry) != framesKey)
       result.notes.push_back(
         Strings::merge_effects_other_frames(base::get_file_name(entry.filename), name));
-    }
 
-    const Json& center = it->effect["animation_center"];
-    const int cx = center["x"].int_value();
-    const int cy = center["y"].int_value();
     for (const Json& c : entry.effect["character"].array_items()) {
       Json::object character = c.object_items();
       const Json& pivot = character["animation_pivot"];
       if (pivot.is_object())
         character["offset"] = point(pivot["x"].int_value() - cx, pivot["y"].int_value() - cy);
       const std::string charName = character["name"].string_value();
-      auto same = std::find_if(it->characters.begin(),
-                               it->characters.end(),
-                               [&](const Json& o) { return o["name"].string_value() == charName; });
-      if (same != it->characters.end())
+      auto same = std::find_if(characters.begin(), characters.end(), [&](const Json& o) {
+        return o["name"].string_value() == charName;
+      });
+      if (same != characters.end())
         *same = character;
       else
-        it->characters.push_back(character);
+        characters.push_back(character);
     }
   }
+  effect["character"] = characters;
 
-  Json::array effects;
-  for (Group& g : groups) {
-    g.effect["character"] = g.characters;
-    effects.push_back(g.effect);
+  Json::object meta = first.meta.object_items();
+  if (meta.count("image"))
+    meta["image"] = rebase_path(meta["image"].string_value(), first.filename, output);
 
-    std::string line = (g.name.empty() ? std::string("?") : g.name) + ":";
-    for (std::size_t i = 0; i < g.characters.size(); ++i)
-      line += (i ? ", " : " ") + g.characters[i]["name"].string_value();
-    result.summary.push_back(line);
-  }
+  result.summary = (name.empty() ? std::string("?") : name) + ":";
+  for (std::size_t i = 0; i < characters.size(); ++i)
+    result.summary += (i ? ", " : " ") + characters[i]["name"].string_value();
 
-  Json::array sources;
-  for (const std::string& fn : files) {
-    Json::array names;
-    for (const EffectEntry& entry : entries)
-      if (entry.filename == fn)
-        names.push_back(entry.effect["name"]);
-    sources.push_back(Json::object{
-      { "name", names.size() == 1 ? names[0] : Json(names) },
-      { "file", rebase_path(base::get_file_name(fn), fn, output) } });
-  }
-
-  result.root = Json::object{ { "effects", effects }, { "sources", sources } };
-  return result;
+  result.root = Json::object{ { "effect", effect }, { "meta", meta } };
+  return true;
 }
 
 bool load_all(const std::vector<std::string>& files,
@@ -347,7 +338,8 @@ std::string default_output(const std::vector<std::string>& files)
 {
   if (files.empty())
     return std::string();
-  return base::join_path(base::get_file_path(files.front()), "effects-merged.json");
+  return base::join_path(base::get_file_path(files.front()),
+                         base::get_file_title(files.front()) + "-merged.json");
 }
 
 std::vector<std::string> split_list(const std::string& list)
@@ -456,11 +448,15 @@ private:
     m_ok = load_all(files, m_entries, error);
     std::string text = error;
     if (m_ok) {
-      const MergeResult preview = merge_effects(m_entries, files, outputFile()->fullFilename());
-      for (const std::string& line : preview.summary)
-        resultList()->addChild(new ui::Label(line));
-      if (!preview.notes.empty())
-        text = preview.notes.front();
+      MergeResult preview;
+      m_ok = merge_effects(m_entries, outputFile()->fullFilename(), preview, error);
+      if (m_ok) {
+        resultList()->addChild(new ui::Label(preview.summary));
+        if (!preview.notes.empty())
+          text = preview.notes.front();
+      }
+      else
+        text = error;
     }
     status()->setText(text);
     mergeButton()->setEnabled(m_ok);
@@ -476,8 +472,9 @@ private:
     if (output.empty())
       error = Strings::merge_effects_no_output();
     else if (load_all(files, m_entries, error)) {
-      const MergeResult result = merge_effects(m_entries, files, output);
-      if (write_output(result.root, output, error)) {
+      MergeResult result;
+      if (merge_effects(m_entries, output, result, error) &&
+          write_output(result.root, output, error)) {
         m_merged = true;
         closeWindow(mergeButton());
         return;
@@ -538,7 +535,11 @@ void MergeEffectsCommand::onExecute(Context* context)
   }
   if (outputFn.empty())
     outputFn = default_output(effectFns);
-  const MergeResult result = merge_effects(entries, effectFns, outputFn);
+  MergeResult result;
+  if (!merge_effects(entries, outputFn, result, error)) {
+    Console().printf("%s\n", error.c_str());
+    return;
+  }
   for (const std::string& note : result.notes)
     Console().printf("%s\n", note.c_str());
   if (!write_output(result.root, outputFn, error))

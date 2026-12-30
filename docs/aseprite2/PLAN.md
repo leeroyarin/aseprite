@@ -195,21 +195,19 @@ The character's **`animation_pivot`** is where something attaches to it. An effe
     - Frames are named `<state>-<index in tag>`.
   - There is no `isPlayable` and no `animation_pivot`.
 
-**File > Export > Merge Effects...** (`MergeEffects`, `cmd_merge_effects.cpp`, `data/widgets/merge_effects.xml`). It replaced Merge Character Effects on 2026-12-23. Arin: "the merge should have been for multiple effects … different effect will have different characters".
+**File > Export > Merge Effects...** (`MergeEffects`, `cmd_merge_effects.cpp`, `data/widgets/merge_effects.xml`). It replaced Merge Character Effects on 2026-12-23. Arin: "the merge should have been for multiple effects … different effect will have different characters", then "the effects shouldn't have an array, but it should have a property only".
 - **Pivot vs center:** the Pivot typed at export is the character's base pivot. The Center is the effect's transform point.
-- **Input:** Export Special Effect JSONs, or an already-merged file (its `effects` are read again).
-- **Output:** one JSON:
-  `{ "effects": [ { "name", "animation_center", "image", "size", "character": [ { "name", "animation_pivot", "offset" } ], "states": [...] } ], "sources": [ { "name", "file" } ] }`.
-  - **Same effect name = one effect.** The first export of it gives `animation_center`, `image`, `size` and `states`. Every export adds its `character` entries.
-    - A character already in the list is replaced by the later export.
-    - `offset` is recomputed as `animation_pivot − animation_center` of the effect (the same value when the centers agree).
-    - If a later export has other states or frame counts, the first export's frames are kept and a warning is shown (status line / console).
-  - **Different names** stay separate entries, in the order they first appear.
-  - `image` and `sources[].file` are relative to the output folder (absolute when on another drive). A source with several effects has `name` as an array.
-  - There is no `meta`. Keys are written in the exports' order (`write_json` with a fixed key rank, because json11 sorts keys).
-- **Dialog:** Effect JSONs (Add… / Remove); a **Result** preview, one line per effect (`Slash: Cadence, Minnie`); Output JSON (default `effects-merged.json` next to the first file); a status line; Merge.
+- **Input:** the exports of **one effect** for different characters, or an already-merged file of it.
+  - The list format written on 2026-12-23 before this change (`{ "effects": [...] }`) is still read.
+  - A file whose effect name differs is **refused**, and nothing is written.
+- **Output:** the shape of one export, `{ "effect": { "name", "animation_center", "character": [ { "name", "animation_pivot", "offset" } ], "states": [...] }, "meta" }`. The `character` list has every character.
+  - The first file gives `animation_center`, `states` and `meta`; `meta.image` is rewritten relative to the output folder (absolute when on another drive).
+  - Every file adds its `character` entries. A character already in the list is replaced by the later file.
+  - `offset` is recomputed as `animation_pivot − animation_center` of the effect (the same value when the centers agree).
+  - If a later file has other state names or frame counts, the first file's frames are kept and a warning is shown (status line / console).
+  - Keys are written in the exports' order (`write_json` with a fixed key rank, because json11 sorts keys).
+- **Dialog:** Effect JSONs (Add… / Remove); a **Result** line (`Slash: Cadence, Minnie`); Output JSON (default `<first file title>-merged.json`); a status line; Merge (disabled while there is an error).
   - The last effects and output are remembered (global `merge_effects.effects` `;`-joined, `merge_effects.output`).
-  - A file without `effect` or `effects` stops the merge, and nothing is written.
 - **Lua / batch:** `app.command.MergeEffects{ ui=false, effects="a.json;b.json", output=... }`.
 
 ### Panels and dialogs in their own windows, multi-monitor (Arin, 2026-12-15)

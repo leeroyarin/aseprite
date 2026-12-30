@@ -1,6 +1,6 @@
 """File > Export > Export Special Effect (Effect + Center fields, no Pivot; remembered per
-sprite) and File > Export > Merge Effects (effect files listed, the result preview, Remove,
-the merged JSON).
+sprite) and File > Export > Merge Effects (effect files listed, another effect refused,
+Remove, the result preview, the merged effect JSON).
 
 Run: python tests/ui/export_effect_test.py"""
 import json
@@ -66,7 +66,7 @@ end
 mk("%(wd)s/Cadence-Slash.aseprite", 4,
    { {1, 2, "Harmony"}, {3, 4, "Beat"} })
 local function fx(name)
-  local s = mk("%(wd)s/" .. name .. ".aseprite", 2, { {1, 2, "Loop"} })
+  local s = mk("%(wd)s/" .. name .. ".aseprite", 4, { {1, 2, "Harmony"}, {3, 4, "Beat"} })
   app.command.ExportSpriteSheet{ ui=false, type=SpriteSheetType.ROWS,
     dataFormat=SpriteSheetDataFormat.EFFECT_JSON, centerX=32, centerY=40, pivotX=50, pivotY=60,
     dataFilename="%(wd)s/" .. name .. ".json", textureFilename="%(wd)s/" .. name .. ".png" }
@@ -150,16 +150,25 @@ fx("Hiroto-Spark")
             def result_lines():
                 return [w.get("text") for w in t.find(cls="ui::Label")
                         if w.get("text", "").startswith(("Slash:", "Spark:"))]
-            lines = result_lines()
-            check("same effect for two characters is one entry",
-                  lines == ["Slash: Cadence, Minnie", "Spark: Hiroto"], lines)
+
+            def status_text():
+                st = t.find(wid="status")
+                return st[0].get("text", "") if st else ""
+
+            def merge_enabled():
+                mb = t.find(wid="merge_button")
+                return bool(mb) and mb[0].get("enabled", True)
+            check("another effect refused",
+                  status_text().startswith("Hiroto-Spark.json is the effect") and not result_lines()
+                  and not merge_enabled(), (status_text(), result_lines()))
 
             t.click_widget(cls="ui::ListItem", text="Hiroto-Spark.json")
             t.sleep(200)
             t.click_widget(wid="remove_effect")
             t.sleep(300)
             lines = result_lines()
-            check("Remove updates the result", lines == ["Slash: Cadence, Minnie"], lines)
+            check("one effect with both characters", lines == ["Slash: Cadence, Minnie"], lines)
+            check("Merge enabled again", merge_enabled() and status_text() == "", status_text())
 
             t.click_widget(wid="merge_button")
             t.wait_for(lambda: not window_open(t, "Merge Effects"), timeout=15)
@@ -167,17 +176,19 @@ fx("Hiroto-Spark")
             check("merged JSON written", os.path.exists(merged))
             if os.path.exists(merged):
                 doc = load_json(merged)
-                effects = doc.get("effects", [])
-                check("one effect", [e.get("name") for e in effects] == ["Slash"], effects)
+                fx = doc.get("effect", {})
+                check("one effect object, like an export",
+                      "effects" not in doc and fx.get("name") == "Slash" and "meta" in doc,
+                      list(doc.keys()))
                 chars = [(c["name"], c["animation_pivot"], c["offset"])
-                         for c in (effects[0].get("character", []) if effects else [])]
+                         for c in fx.get("character", [])]
                 check("character list with pivots and offsets",
                       chars == [("Cadence", {"x": 96, "y": 128}, {"x": 64, "y": 88}),
                                 ("Minnie", {"x": 50, "y": 60}, {"x": 18, "y": 20})], chars)
-                check("first export's frames",
-                      bool(effects) and effects[0].get("image") == "Cadence-Slash.png"
-                      and [s["state_name"] for s in effects[0]["states"]] == ["Harmony", "Beat"],
-                      effects[0].get("image") if effects else None)
+                check("first export's frames and meta",
+                      doc.get("meta", {}).get("image") == "Cadence-Slash.png"
+                      and [s["state_name"] for s in fx.get("states", [])] == ["Harmony", "Beat"],
+                      doc.get("meta", {}).get("image"))
             out = t.lua("print(app.preferences.merge_effects.output)").strip()
             check("output remembered", str(out).replace("\\", "/") == merged, out)
             fx_pref = t.lua("print(app.preferences.merge_effects.effects)").strip()
