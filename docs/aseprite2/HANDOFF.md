@@ -1,3 +1,26 @@
+## 2026-12-30 — Model Studio imports .blend files (Claude Opus 5.6), `Aseprite-2.0`, installed
+
+Arin: import Blender files with all their animations; Blender does the rig, deformation, root motion, acceleration and secondary motion, Studio only renders. Make the coat collide with body and legs and settle after a stop. Design: PLAN.md Phase 7.
+
+**Code**
+- `data/easymetric/blender_import.py` (runs inside Blender): plays the timeline and every action, writes one GLB plus a report. `data/` is globbed at configure time, so a new data file needs a CMake reconfigure.
+- `src/app/easymetric/blender_import.{h,cpp}`: finds Blender (pref `easymetric.blender_path`, `BLENDER_PATH`, Program Files, the `.blend` file association, Steam, PATH), runs it hidden in a kill-on-close job, cancellable. The work folder in %TEMP% is removed.
+- `model.cpp`: morph targets (sparse weights too). `fit()` no longer fails on clips too long to bake (`kMaxBakeFrames`).
+- `model_studio.cpp`: Import 3D Model accepts `.blend`; **Reload from Blender** (keeps camera, lights, output and the clip by name), **Blender Location...**, animations and notes in Import Report. The `.blend` path is stored in the sprite (`asset.source`). FBX clips added in Studio are lost on Reload (undoable).
+
+**Findings worth keeping**
+- Cloth must start on a loop's first frame. Starting mid-stride, or easing from the T-pose, can trap the coat on the wrong side of a leg or arm.
+- Arin's `Cloth_v1` coat never came to rest because the arms and the body mesh kept knocking it. A copy uses five hidden capsule colliders (pelvis, thighs, shins) that start clear of the coat, vertex mass 0.12 and quality 25. Meshes, weights, materials, rig and actions are identical. It is in `Documents\Aseprite 2.0 Blender\Straight-Guy-dynamic-clothing-v2.blend`, not in the repo or on the shared drive.
+- `Character_Body` neck weights stretch in big poses (3.6x for the neck alone, 5.5x with the head).
+
+**Tests**
+- `model_tests.cpp` **27/27** (3 new: morph targets in step with the skeleton, long clips, asset source). Built outside CMake with gtest against the app's libraries, because `ENABLE_TESTS` is off in `build/`.
+- New `tests/ui/blend_import_test.py` + `blend_fixture.py` **4/4 parts**, 18 s. Needs `BLENDER_PATH`; it makes its own character. In the file dialog the test can't focus the name field, so it uses one folder per file; buttons in separate dialog windows need `esc`/`enter`.
+- Arin's character: GLB vs Blender within 0.0024 mm. Studio's baked frames vs an independent projection: identical silhouettes on 61 sampled frames across the four clips; a coat one frame late is detected.
+- Regressions: `export_effect_test.py` 22/22 and the three export/merge Lua suites OK. `studio_selftest.py` 12/15: T6b, T7 and T7b fail the same way on the installed build.
+- Blender 5.3.1 (now installed in Program Files) and 4.5.9: the test passes on both, and Arin's character exports byte-identical from both. macOS/Linux code paths are not tested.
+- `graphify update .` did not update the graph: numpy fails to load under Python 3.15, so it found 1066 nodes against 103414 and refused to overwrite. Don't use `--force` until numpy loads.
+
 ## 2026-12-23 (later) — Merge Effects writes one `effect` object, not an `effects` list (Claude Opus 5.5), `Aseprite-2.0`, installed
 
 Arin: "the effects shouldn't have an array, but it should have a property only". Arin chose "One effect object": the merged file has the shape of a single Export Special Effect file, whose `character` list has every character.

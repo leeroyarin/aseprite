@@ -110,6 +110,64 @@ std::vector<uint8_t> riggedTriangle(bool external = false,
     std::move(data));
 }
 
+// A triangle bound to one joint, with four morph targets that slide it by
+// 0.25, 0.5, 0.75 and 1. The "Cloth" clip shows them one per key (sparse,
+// one-hot weights, as the Blender importer writes them) while the joint
+// travels `joint` times as far.
+std::vector<uint8_t> morphedTriangle(float joint, float seconds = 1)
+{
+  std::vector<uint8_t> data;
+  floats(data, { -1, -1, 0, 1, -1, 0, -0.6f, 1, 0 });                     // 0
+  data.resize(48);                                                       // 36: joints
+  floats(data, { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 });                   // 48: weights
+  for (int i = 0; i < 5; ++i)                                            // 96: times
+    floats(data, { 0.25f * i * seconds });
+  for (int i = 0; i < 5; ++i)                                            // 116: joint
+    floats(data, { joint * 0.25f * i, 0, 0 });
+  for (int i = 1; i < 5; ++i)                                            // 176: targets
+    for (int v = 0; v < 3; ++v)
+      floats(data, { 0.25f * i, 0, 0 });
+  for (uint32_t index : { 4, 9, 14, 19 })                                // 320: sparse weights
+    word(data, index);
+  floats(data, { 1, 1, 1, 1 });                                          // 336
+  std::string targets, accessors;
+  for (int i = 0; i < 4; ++i) {
+    targets += (i ? "," : "") + std::string(R"({"POSITION":)") + std::to_string(5 + i) + "}";
+    accessors += R"({"bufferView":5,"byteOffset":)" + std::to_string(36 * i) +
+                 R"(,"componentType":5126,"count":3,"type":"VEC3"},)";
+  }
+  return glb(
+    R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+        "nodes":[{"mesh":0,"skin":0},{}],"skins":[{"joints":[1]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2},
+                                  "targets":[)" +
+      targets + R"(]}]}],
+        "animations":[{"name":"Cloth","samplers":[{"input":3,"output":4},{"input":3,"output":9}],
+                        "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}},
+                                    {"sampler":1,"target":{"node":0,"path":"weights"}}]}],
+        "buffers":[{"byteLength":352}],
+        "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},
+                       {"buffer":0,"byteOffset":36,"byteLength":12},
+                       {"buffer":0,"byteOffset":48,"byteLength":48},
+                       {"buffer":0,"byteOffset":96,"byteLength":20},
+                       {"buffer":0,"byteOffset":116,"byteLength":60},
+                       {"buffer":0,"byteOffset":176,"byteLength":144},
+                       {"buffer":0,"byteOffset":320,"byteLength":16},
+                       {"buffer":0,"byteOffset":336,"byteLength":16}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                      "min":[-1,-1,0],"max":[1,1,0]},
+                     {"bufferView":1,"componentType":5121,"count":3,"type":"VEC4"},
+                     {"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"},
+                     {"bufferView":3,"componentType":5126,"count":5,"type":"SCALAR",
+                      "min":[0],"max":[)" +
+      std::to_string(seconds) + R"(]},
+                     {"bufferView":4,"componentType":5126,"count":5,"type":"VEC3"},)" +
+      accessors + R"({"componentType":5126,"count":20,"type":"SCALAR",
+                      "sparse":{"count":4,"indices":{"bufferView":6,"componentType":5125},
+                                "values":{"bufferView":7}}}]})",
+    std::move(data));
+}
+
 int firstOpaqueX(const Image& image)
 {
   int result = image.width;
@@ -1789,4 +1847,74 @@ TEST(EasymetricModel, PoseTweaksBendHumanoidRigsValidateAndPersist)
   EXPECT_FLOAT_EQ(decoded.armSpace, 10);
   EXPECT_FLOAT_EQ(decoded.stance, 5);
   EXPECT_FLOAT_EQ(decoded.activity, 150);
+}
+
+TEST(EasymetricModel, MorphTargetsPlayInStepWithTheSkeleton)
+{
+  Settings settings;
+  settings.yaw = settings.pitch = 0;
+  settings.groundShadow = false;
+  settings.width = settings.height = 96;
+  settings.clip = 0;
+  settings.end = 1000;
+
+  // Only the morph targets move: right, evenly, also between the keys.
+  const Model cloth(morphedTriangle(0));
+  EXPECT_TRUE(cloth.warnings().empty());
+  ASSERT_EQ(cloth.clips().size(), 1u);
+  EXPECT_EQ(cloth.clips()[0].duration, 1000);
+  cloth.fit(settings, true);
+  const int start = firstOpaqueX(cloth.render(settings, 0));
+  const int travel = firstOpaqueX(cloth.render(settings, 1000)) - start;
+  EXPECT_GT(travel, 10);
+  for (int t = 125; t < 1000; t += 125)
+    EXPECT_NEAR(firstOpaqueX(cloth.render(settings, t)) - start, travel * t / 1000.0, 1.01) << t;
+
+  // The joint takes back exactly what the targets add. One key of drift
+  // between body and cloth would move the picture.
+  const Model still(morphedTriangle(-1));
+  const auto first = still.render(settings, 0);
+  for (int t = 0; t <= 1000; t += 125)
+    EXPECT_EQ(still.render(settings, t).rgba, first.rgba) << t;
+
+  // At rest no target is applied.
+  Settings rest = settings;
+  rest.clip = -1;
+  EXPECT_EQ(cloth.render(rest, 500).rgba, cloth.render(settings, 0).rgba);
+
+  // Every target needs its weight on every key.
+  auto bytes = morphedTriangle(0);
+  const std::string from = "\"count\":20", to = "\"count\":19";
+  const auto at = std::search(bytes.begin(), bytes.end(), from.begin(), from.end());
+  ASSERT_NE(at, bytes.end());
+  std::copy(to.begin(), to.end(), at);
+  EXPECT_THROW(Model{ bytes }, ModelIssue);
+}
+
+TEST(EasymetricModel, FitsTheCameraToClipsTooLongToBake)
+{
+  Settings settings;
+  settings.clip = 0;
+  settings.fps = 24;
+  settings.width = settings.height = kMaxSize;
+  settings.end = 1000;
+  Settings shortClip = settings;
+  Model(morphedTriangle(0)).fit(shortClip, true);
+
+  settings.end = 60000;
+  const Model model(morphedTriangle(0, 60));
+  EXPECT_THROW(samples(settings), ModelIssue);
+  model.fit(settings, true);
+  EXPECT_NEAR(settings.framing, shortClip.framing, 1e-4f);
+  EXPECT_NEAR(settings.target.x, shortClip.target.x, 1e-4f);
+}
+
+TEST(EasymetricModel, AssetRemembersItsBlenderFile)
+{
+  const Model model(morphedTriangle(0));
+  const std::string path = "C:/Art/Straight G\xC3\xBCy.blend";
+  const auto asset = encodeAsset("guy.blend", model, path);
+  EXPECT_EQ(assetSource(asset), path);
+  EXPECT_EQ(decodeAsset(asset), model.bytes());
+  EXPECT_EQ(assetSource(encodeAsset("guy.glb", model)), "");
 }

@@ -22,6 +22,7 @@ namespace app::easymetric {
 constexpr std::size_t kMaxGlbBytes = 32 * 1024 * 1024;
 constexpr int kMinSize = 8;
 constexpr int kMaxSize = 512;
+constexpr int kMaxBakeFrames = 256;
 constexpr int kMinShades = 2;
 constexpr int kMaxShades = 8;
 constexpr int kMinOutlineWidth = 1;
@@ -70,7 +71,7 @@ struct Settings {
   int start = 0, end = 1000; // Milliseconds in the source clip.
   float speed = 1;
   int fps = 12;
-  int exportFrames = 0; // 0 = auto from fps and duration; 1..256 = explicit sequence frame count.
+  int exportFrames = 0; // 0 = auto from fps and duration; 1..kMaxBakeFrames = explicit sequence frame count.
   bool loop = true;
   bool turntable = false;
   bool holdPositionX = false, holdPositionY = false, holdPositionZ = false;

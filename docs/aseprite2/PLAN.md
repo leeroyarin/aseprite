@@ -91,6 +91,11 @@ AI agent ──MCP stdio──> tools/aseprite2-mcp (Node/TS)
 - Bring the adjustable 2–8 shade lighting option to Six Surface Studio's Diffuse preview and render. Keep smooth lighting as the default; leave Normal and Depth maps unaffected. Store the control with the studio preferences.
 - Decode each embedded GLB image only once even when several materials or samplers reference it. Keep a 128 MiB decoded texture budget and reduce oversized preview copies rather than rejecting otherwise valid models; preserve the original embedded GLB bytes.
 - Offer independent Hold X/Y/Z Position controls for imported clips. Anchor the rendered character to its position at the trimmed clip start on selected axes while preserving local bone animation. Save these choices with the project and config.
+- Import `.blend` files (Arin, 2026-12-30). Blender owns the rig, mesh deformation, root motion, acceleration and secondary motion; Studio owns cameras, angles, lights, pixel settings and rendering. The `.blend` stays the editable source.
+  - The user's own Blender runs in the background with `data/easymetric/blender_import.py`, never writes the `.blend`, and plays every animation. Each frame is sampled once, so all parts share one time base.
+  - Skinned meshes keep their weights. What the skeleton doesn't explain (cloth, shape keys, other modifiers) becomes one morph target per frame, stored **before** skinning, so clothing can't drift from the body.
+  - Clips: `Timeline` (when the scene mixes several actions, NLA or simulations) and one clip per action that drives bones. Loops are detected; cloth settles for whole loops first and its last 0.75 s is eased into the loop start.
+  - Limits: 32 MiB GLB, 2400 frames in total.
 
 ### Verification
 - `cmake --build build` after each C++ phase.

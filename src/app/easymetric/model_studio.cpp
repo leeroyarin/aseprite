@@ -9,6 +9,7 @@
 #include "app/cmd/add_tag.h"
 #include "app/doc.h"
 #include "app/doc_api.h"
+#include "app/easymetric/blender_import.h"
 #include "app/easymetric/model.h"
 #include "app/easymetric/model_animation.h"
 #include "app/easymetric/model_project.h"
@@ -551,10 +552,27 @@ public:
     button(*controls, MODEL_TEXT(import), [this] { importModel(); });
     m_assetLabel = new ui::Label(MODEL_TEXT(no_model));
     controls->addChild(m_assetLabel);
-    button(*controls, MODEL_TEXT(import_report), [this] {
+    m_reload = button(*controls, MODEL_TEXT(blend_reload), [this] { reloadBlend(); });
+    auto& reports = row(*controls);
+    button(reports, MODEL_TEXT(import_report), [this] {
       ui::Alert dialog;
       dialog.setTitle(MODEL_TEXT(import_report));
-      if (!m_model || m_model->warnings().empty())
+      if (!m_blend.clips.empty()) {
+        dialog.addLabel(Strings::easymetric_model_blend_report(m_blend.clips.size(), m_blend.blender),
+                        ui::LEFT);
+        std::string line;
+        for (const auto& clip : m_blend.clips) {
+          if (line.size() + clip.size() > 70) {
+            dialog.addLabel("  " + line, ui::LEFT);
+            line.clear();
+          }
+          line += (line.empty() ? "" : ", ") + clip;
+        }
+        dialog.addLabel("  " + line, ui::LEFT);
+      }
+      for (const auto& note : m_blend.notes)
+        dialog.addLabel(Strings::Format(note.id.c_str(), note.detail), ui::LEFT);
+      if (!m_model || (m_model->warnings().empty() && m_blend.clips.empty()))
         dialog.addLabel(MODEL_TEXT(no_warnings), ui::LEFT);
       else {
         for (const auto& warning : m_model->warnings())
@@ -562,7 +580,8 @@ public:
       }
       dialog.addButton(Strings::general_ok());
       dialog.show();
-    });
+    })->setExpansive(true);
+    button(reports, MODEL_TEXT(blend_location), [this] { chooseBlender(); })->setExpansive(true);
 
     m_tools = new ui::VBox;
     m_tools->setChildSpacing(4 * ui::guiscale());
@@ -1229,6 +1248,8 @@ private:
       if (id != m_assetId || (asset && !m_model)) {
         m_model = asset ? std::make_shared<Model>(decodeAsset(*asset)) : nullptr;
         m_name = asset ? assetName(*asset) : "";
+        m_source = asset ? assetSource(*asset) : "";
+        m_blend = {};
         m_assetId = id;
         m_time = 0;
         m_playing = false;
@@ -1292,11 +1313,19 @@ private:
   void importModel()
   {
     base::paths selection;
-    if (!show_file_selector(MODEL_TEXT(import), "", { "glb" }, FileSelectorType::Open, selection) ||
+    if (!show_file_selector(MODEL_TEXT(import),
+                            "",
+                            { "glb", "blend" },
+                            FileSelectorType::Open,
+                            selection) ||
         selection.empty())
       return;
 
     const auto path = selection.front();
+    if (base::has_file_extension(path, { "blend" })) {
+      importBlendFile(path, false);
+      return;
+    }
     const auto name = base::get_file_name(path);
     if (!base::has_file_extension(path, { "glb" }))
       throw std::runtime_error(MODEL_TEXT(glb_only));
@@ -1306,22 +1335,9 @@ private:
     const auto tooLarge = MODEL_TEXT(model_too_large);
     const auto readFailed = MODEL_TEXT(read_failed);
     WorkJob import(MODEL_TEXT(import_job), [&](const Canceled& canceled, const auto& progress) {
-      auto file = base::open_file_with_exception(path, "rb");
-      std::array<uint8_t, 64 * 1024> buffer;
-      std::vector<uint8_t> bytes;
-      for (;;) {
-        if (canceled())
-          return;
-        const auto count = std::fread(buffer.data(), 1, buffer.size(), file.get());
-        if (count > kMaxGlbBytes - bytes.size())
-          throw std::runtime_error(tooLarge);
-        bytes.insert(bytes.end(), buffer.data(), buffer.data() + count);
-        if (count < buffer.size()) {
-          if (std::ferror(file.get()))
-            throw std::runtime_error(readFailed);
-          break;
-        }
-      }
+      auto bytes = readFile(path, kMaxGlbBytes, tooLarge, readFailed, canceled);
+      if (canceled())
+        return;
       progress(0.25);
       next = std::make_shared<Model>(std::move(bytes), canceled);
       next->fit(settings, false, canceled);
@@ -1337,26 +1353,131 @@ private:
     catch (const std::exception& ex) {
       throw std::runtime_error(Strings::easymetric_model_import_failed(name, localizedError(ex)));
     }
-    const auto newId = assetId(encoded);
-    const auto serialized = encodeSettings(settings);
-    auto* document = m_view.document();
-    Tx tx(Tx::LockDoc, document->context(), document, MODEL_TEXT(import_job));
-    setProjectAsset(tx, sprite(), std::move(encoded));
-    setProjectSettings(tx, sprite(), serialized);
-    tx.commit();
-    m_assetId = newId;
-    m_model = std::move(next);
-    m_settings = std::move(settings);
-    m_serialized = serialized;
+    m_blend = {};
+    m_source.clear();
+    showImported(std::move(next), std::move(encoded), std::move(settings), name);
+  }
+
+  void showImported(std::shared_ptr<Model> next,
+                    doc::UserData::Properties encoded,
+                    Settings settings,
+                    const std::string& name)
+  {
     m_name = name;
-    m_time = 0;
-    m_playing = false;
-    m_seenVersion = sprite().version();
     m_preview->clear();
-    refresh();
-    requestPreview();
-    document->notifyGeneralUpdate();
+    replaceModel(std::move(next), std::move(encoded), std::move(settings), MODEL_TEXT(import_job));
     setStatus(m_model->warnings().empty() ? MODEL_TEXT(imported) : MODEL_TEXT(imported_warnings));
+  }
+
+  // Asks where Blender is. Returns the program, or empty if canceled.
+  std::string chooseBlender()
+  {
+    auto& pref = Preferences::instance().easymetric.blenderPath;
+    base::paths selection;
+#ifdef _WIN32
+    const base::paths extensions{ "exe" };
+#elif defined(__APPLE__)
+    const base::paths extensions{ "app" };
+#else
+    const base::paths extensions;
+#endif
+    if (!show_file_selector(MODEL_TEXT(blend_locate),
+                            findBlender(pref()),
+                            extensions,
+                            FileSelectorType::Open,
+                            selection) ||
+        selection.empty())
+      return {};
+    const auto program = blenderProgram(selection.front());
+    if (program.empty())
+      throw std::runtime_error(MODEL_TEXT(blend_not_blender));
+    pref(program);
+    setStatus(Strings::easymetric_model_blend_using(program));
+    return program;
+  }
+
+  // Blender plays every animation of the file (cloth included) in the
+  // background; the result is embedded like any other GLB. `reload` keeps the
+  // camera, lights and output settings.
+  void importBlendFile(const std::string& path, bool reload)
+  {
+    const auto name = base::get_file_name(path);
+    if (!base::is_file(path))
+      throw std::runtime_error(Strings::easymetric_model_blend_missing(path));
+    auto program = findBlender(Preferences::instance().easymetric.blenderPath());
+    if (program.empty()) {
+      if (ui::Alert::show(MODEL_TEXT(blend_not_found)) != 1)
+        return;
+      program = chooseBlender();
+      if (program.empty())
+        return;
+    }
+    ResourceFinder rf;
+    rf.includeDataDir("easymetric/blender_import.py");
+    if (!rf.findFirst())
+      throw std::runtime_error(MODEL_TEXT(blend_script_missing));
+    const auto script = rf.filename();
+
+    const std::string oldClip = reload && m_settings.clip >= 0 ?
+                                  m_model->clips()[m_settings.clip].name :
+                                  std::string();
+    const int oldDuration = reload && m_settings.clip >= 0 ?
+                              m_model->clips()[m_settings.clip].duration :
+                              0;
+    std::shared_ptr<Model> next;
+    Settings settings = reload ? m_settings : Settings{};
+    doc::UserData::Properties encoded;
+    BlendReport report;
+    WorkJob import(MODEL_TEXT(blend_job), [&](const Canceled& canceled, const auto& progress) {
+      auto bytes = importBlend(
+        program, script, path, report, [&](double v) { progress(v * 0.9); }, canceled);
+      if (canceled())
+        return;
+      next = std::make_shared<Model>(std::move(bytes), canceled);
+      progress(0.95);
+      const auto& clips = next->clips();
+      int clip = reload && oldClip.empty() ? -1 : (clips.empty() ? -1 : 0);
+      bool sameClip = false;
+      for (std::size_t i = 0; i < clips.size() && !oldClip.empty(); ++i)
+        if (clips[i].name == oldClip) {
+          clip = int(i);
+          sameClip = true;
+          break;
+        }
+      settings.clip = clip;
+      if (clip >= 0) {
+        // A trimmed range stays; one that covered the whole clip still does.
+        if (!sameClip || settings.end >= oldDuration || settings.end > clips[clip].duration)
+          settings.end = clips[clip].duration;
+        if (!sameClip || settings.start >= settings.end)
+          settings.start = 0;
+      }
+      if (!reload)
+        next->fit(settings, clip >= 0, canceled);
+      if (!canceled())
+        encoded = encodeAsset(name, *next, path);
+      progress(1);
+    });
+    try {
+      if (!import.run())
+        return;
+    }
+    catch (const std::exception& ex) {
+      throw std::runtime_error(Strings::easymetric_model_import_failed(name, localizedError(ex)));
+    }
+    const auto count = next->clips().size();
+    m_blend = std::move(report);
+    m_source = path;
+    showImported(std::move(next), std::move(encoded), std::move(settings), name);
+    setStatus(Strings::easymetric_model_blend_imported(count));
+  }
+
+  void reloadBlend()
+  {
+    if (m_model && !m_source.empty()) {
+      commit();
+      importBlendFile(m_source, true);
+    }
   }
 
   static std::vector<uint8_t> readFile(const std::string& path,
@@ -1431,6 +1552,7 @@ private:
 
     const auto current = m_model;
     const auto modelName = m_name;
+    const auto source = m_source;
     const auto clipName = uniqueClipName(*current, base::get_file_title(path));
     const auto tooLarge = MODEL_TEXT(fbx_too_large);
     const auto readFailed = MODEL_TEXT(fbx_read_failed);
@@ -1450,7 +1572,7 @@ private:
                   next = std::make_shared<Model>(std::move(glb), canceled);
                   progress(0.9);
                   if (!canceled())
-                    encoded = encodeAsset(modelName, *next);
+                    encoded = encodeAsset(modelName, *next, source);
                   progress(1);
                 });
     try {
@@ -1487,13 +1609,14 @@ private:
       return;
     const auto current = m_model;
     const auto modelName = m_name;
+    const auto source = m_source;
     std::shared_ptr<Model> next;
     doc::UserData::Properties encoded;
     WorkJob job(MODEL_TEXT(remove_clip_job), [&](const Canceled& canceled, const auto& progress) {
       next = std::make_shared<Model>(removeAnimation(current->bytes(), clip.animation), canceled);
       progress(0.8);
       if (!canceled())
-        encoded = encodeAsset(modelName, *next);
+        encoded = encodeAsset(modelName, *next, source);
       progress(1);
     });
     if (!job.run())
@@ -1611,6 +1734,7 @@ private:
     m_footer->setVisible(bool(m_model));
     m_sidebar->layout();
     m_assetLabel->setText(m_model ? m_name : MODEL_TEXT(no_model));
+    m_reload->setVisible(m_model && !m_source.empty());
     if (!m_model) {
       m_scroll->updateView();
       return;
@@ -2011,6 +2135,8 @@ private:
   std::shared_ptr<Model> m_model;
   std::optional<base::Uuid> m_assetId;
   std::string m_name, m_serialized;
+  std::string m_source; // The .blend this model came from, if any.
+  BlendReport m_blend;  // Of the last Blender import, for the Import Report.
   doc::ObjectVersion m_seenVersion{};
   Preview* m_preview = nullptr;
   easymetric::ScrollPanel* m_scroll = nullptr;
@@ -2022,7 +2148,7 @@ private:
   easymetric::ValueSlider *m_posture = nullptr, *m_guard = nullptr, *m_activity = nullptr,
                           *m_overdrive = nullptr, *m_armSpace = nullptr, *m_stance = nullptr;
   ui::Label* m_tweakNote = nullptr;
-  ui::Button* m_removeClip = nullptr;
+  ui::Button *m_removeClip = nullptr, *m_reload = nullptr;
   ui::CheckBox *m_basePivot = nullptr, *m_groundShadow = nullptr, *m_shadesEnabled = nullptr,
                *m_lightEnabled = nullptr, *m_loop = nullptr, *m_fitSequenceOnBake = nullptr,
                *m_outlineEnabled = nullptr, *m_holdPositionX = nullptr,

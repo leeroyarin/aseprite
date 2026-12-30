@@ -266,6 +266,7 @@
       <option id="shades" type="int" default="3" />
       <option id="collapsed_sections" type="std::string" />
       <option id="model_sidebar_width" type="int" default="300" />
+      <option id="blender_path" type="std::string" />
     </section>
     <section id="experimental">
       <option id="multiple_windows" type="bool" default="true" />

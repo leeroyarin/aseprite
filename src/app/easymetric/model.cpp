@@ -31,6 +31,8 @@ namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr std::size_t kMaxTextureBytes = 128 * 1024 * 1024;
 constexpr std::size_t kMaxTriangles = 500000;
+constexpr std::size_t kMaxAnimationScalars = 8000000;
+constexpr std::size_t kMaxMorphVertices = 8000000; // Vertices of all the targets.
 constexpr int kMaxDuration = 600000;
 using Mat = std::array<float, 16>;
 using Quat = std::array<float, 4>;
@@ -226,8 +228,15 @@ struct Vertex {
   std::array<float, 4> weights{};
 };
 
+// A shape the vertices are blended to, as offsets from their base values.
+// Blender imports use one per frame for cloth and other secondary motion.
+struct MorphTarget {
+  std::vector<Vec3> p, n; // Empty = this attribute doesn't change.
+};
+
 struct Primitive {
   std::vector<Vertex> vertices;
+  std::vector<MorphTarget> targets;
   std::vector<uint32_t> indices;
   Material material;
   bool skinned = false;
@@ -513,7 +522,8 @@ void validateBuffers(const cgltf_data& data)
     const auto elem = cgltf_calc_size(a.type, a.component_type);
     const auto componentSize = cgltf_component_size(a.component_type);
     require(
-      a.count <= kMaxTriangles * 3 && a.count > 0 && componentSize && cgltf_num_components(a.type),
+      a.count <= kMaxAnimationScalars && a.count > 0 && componentSize &&
+        cgltf_num_components(a.type),
       "easymetric_model.issue_invalid_or_oversized_glb_accessor");
     if (a.buffer_view)
       checkSpan(a.buffer_view, a.offset, a.count, a.stride, elem, componentSize);
@@ -617,12 +627,11 @@ Primitive readPrimitive(Model::Data& out,
                         std::vector<int>& textureIds,
                         std::vector<std::shared_ptr<Image>>& images,
                         std::size_t& textureBudget,
-                        std::size_t& texturesRemaining)
+                        std::size_t& texturesRemaining,
+                        std::size_t& morphVertices)
 {
   require(source.type == cgltf_primitive_type_triangles && !source.has_draco_mesh_compression,
           "easymetric_model.issue_glb_contains_unsupported_or_compressed_geometr");
-  if (source.targets_count)
-    addWarning(out.warnings, "easymetric_model.issue_morph_targets_are_ignored");
   const auto* pos = attribute(source, cgltf_attribute_type_position);
   const auto positions = unpack(pos, 3);
   const auto count = pos->count;
@@ -673,6 +682,30 @@ Primitive readPrimitive(Model::Data& out,
           w /= sum;
     }
   }
+  require(source.targets_count <= kMaxMorphVertices / std::max<std::size_t>(1, count) &&
+            source.targets_count * count <= kMaxMorphVertices - morphVertices,
+          "easymetric_model.issue_glb_morph_targets_exceed_the_supported_size");
+  morphVertices += source.targets_count * count;
+  result.targets.resize(source.targets_count);
+  for (std::size_t t = 0; t < source.targets_count; ++t) {
+    const auto read = [&](cgltf_attribute_type type, std::vector<Vec3>& offsets) {
+      for (std::size_t i = 0; i < source.targets[t].attributes_count; ++i) {
+        const auto& a = source.targets[t].attributes[i];
+        if (a.type != type)
+          continue;
+        require(a.data && a.data->count == count,
+                "easymetric_model.issue_glb_vertex_attributes_have_different_lengths");
+        const auto values = unpack(a.data, 3);
+        offsets.resize(count);
+        for (std::size_t v = 0; v < count; ++v)
+          offsets[v] = vec(values.data() + 3 * v);
+        return;
+      }
+    };
+    read(cgltf_attribute_type_position, result.targets[t].p);
+    if (!normal.empty())
+      read(cgltf_attribute_type_normal, result.targets[t].n);
+  }
   const auto n = source.indices ? source.indices->count : count;
   require(n > 0 && n % 3 == 0 && n / 3 <= kMaxTriangles,
           "easymetric_model.issue_invalid_glb_triangle_list");
@@ -693,6 +726,11 @@ Primitive readPrimitive(Model::Data& out,
   return result;
 }
 
+std::size_t morphTargets(const cgltf_node& node)
+{
+  return node.mesh && node.mesh->primitives_count ? node.mesh->primitives[0].targets_count : 0;
+}
+
 void readAnimation(Model::Data& out, const Canceled& canceled)
 {
   const auto& gltf = *out.gltf;
@@ -704,28 +742,32 @@ void readAnimation(Model::Data& out, const Canceled& canceled)
     Clip clip{ animation.name ? animation.name : "Clip " + std::to_string(i + 1), 0, int(i) };
     for (std::size_t j = 0; j < animation.channels_count; ++j) {
       const auto& channel = animation.channels[j];
-      if (!channel.target_node || channel.target_path == cgltf_animation_path_type_weights ||
-          channel.target_path == cgltf_animation_path_type_invalid) {
+      const bool weights = channel.target_path == cgltf_animation_path_type_weights;
+      if (!channel.target_node || channel.target_path == cgltf_animation_path_type_invalid ||
+          (weights && morphTargets(*channel.target_node) == 0)) {
         addWarning(out.warnings,
                    "easymetric_model.issue_unsupported_animation_channels_are_ignored");
         continue;
       }
       require(channel.sampler && channel.sampler->input && channel.sampler->output &&
-                !channel.target_node->has_matrix,
+                (weights || !channel.target_node->has_matrix),
               "easymetric_model.issue_invalid_glb_animation_channel");
       const auto& sampler = *channel.sampler;
-      const auto components = channel.target_path == cgltf_animation_path_type_rotation ? 4u : 3u;
+      // Weights are one scalar per target and key; the others, one vector per key.
+      const std::size_t components =
+        weights ? 1 : (channel.target_path == cgltf_animation_path_type_rotation ? 4 : 3);
+      const std::size_t elements = weights ? morphTargets(*channel.target_node) : 1;
       const auto stride = sampler.interpolation == cgltf_interpolation_type_cubic_spline ? 3u : 1u;
-      require(sampler.input->count * stride == sampler.output->count,
+      require(sampler.input->count * stride * elements == sampler.output->count,
               "easymetric_model.issue_glb_animation_key_counts_differ");
       scalars += sampler.input->count + sampler.output->count * components;
-      require(scalars <= 8000000,
+      require(scalars <= kMaxAnimationScalars,
               "easymetric_model.issue_glb_animation_data_exceeds_the_supported_size");
       Channel result{ indexOf(gltf.nodes, channel.target_node),
                       channel.target_path,
                       sampler.interpolation,
                       unpack(sampler.input, 1),
-                      unpack(sampler.output, components) };
+                      unpack(sampler.output, components, kMaxAnimationScalars) };
       require(result.times.front() >= 0 && result.times.back() <= kMaxDuration / 1000.0f &&
                 std::adjacent_find(result.times.begin(),
                                    result.times.end(),
@@ -765,6 +807,7 @@ void interpolate(const Channel& channel, float time, float* value, std::size_t n
   const auto& times = channel.times;
   const auto& data = channel.values;
   const bool cubic = channel.interpolation == cgltf_interpolation_type_cubic_spline;
+  const bool rotation = channel.path == cgltf_animation_path_type_rotation;
   const auto stride = n * (cubic ? 3 : 1);
   const auto at = [&](std::size_t key) { return data.data() + key * stride + (cubic ? n : 0); };
   const auto next = std::upper_bound(times.begin(), times.end(), time);
@@ -785,7 +828,7 @@ void interpolate(const Channel& channel, float time, float* value, std::size_t n
         value[i] = (2 * t3 - 3 * t2 + 1) * left[i] + (t3 - 2 * t2 + t) * dt * outTangent[i] +
                    (-2 * t3 + 3 * t2) * right[i] + (t3 - t2) * dt * inTangent[i];
     }
-    else if (n == 4) {
+    else if (rotation) {
       Quat x, y;
       std::copy_n(left, 4, x.begin());
       std::copy_n(right, 4, y.begin());
@@ -797,7 +840,7 @@ void interpolate(const Channel& channel, float time, float* value, std::size_t n
         value[i] = left[i] * (1 - t) + right[i] * t;
     }
   }
-  if (n == 4) {
+  if (rotation) {
     const auto q = normalized({ value[0], value[1], value[2], value[3] });
     std::copy(q.begin(), q.end(), value);
   }
@@ -1111,6 +1154,26 @@ int motionAnchor(const Model::Data& data, int clip)
   return anchor;
 }
 
+// Weight of each morph target of a node: the clip's, or the ones it rests at.
+std::vector<float> morphWeights(const Model::Data& data, int nodeId, int clip, float time)
+{
+  const auto& node = data.gltf->nodes[nodeId];
+  std::vector<float> weights(morphTargets(node));
+  if (weights.empty())
+    return weights;
+  if (clip >= 0) {
+    for (const auto& channel : data.channels[clip])
+      if (channel.node == nodeId && channel.path == cgltf_animation_path_type_weights) {
+        interpolate(channel, time, weights.data(), weights.size());
+        return weights;
+      }
+  }
+  const auto* rest = node.weights_count ? node.weights : node.mesh->weights;
+  const auto count = node.weights_count ? node.weights_count : node.mesh->weights_count;
+  std::copy_n(rest, std::min(count, weights.size()), weights.begin());
+  return weights;
+}
+
 template<class F>
 void posedPrimitives(const Model::Data& data,
                      int clip,
@@ -1148,11 +1211,24 @@ void posedPrimitives(const Model::Data& data,
     }
     const bool flipped = dot(vec(matrix.data()),
                              cross(vec(matrix.data() + 4), vec(matrix.data() + 8))) < 0;
+    std::vector<std::pair<const MorphTarget*, float>> morphs;
+    if (!primitive.targets.empty()) {
+      const auto weights = morphWeights(data, instance.node, clip, time);
+      for (std::size_t i = 0; i < std::min(weights.size(), primitive.targets.size()); ++i)
+        if (weights[i] != 0)
+          morphs.emplace_back(&primitive.targets[i], weights[i]);
+    }
     std::vector<Vertex> vertices;
     vertices.reserve(primitive.vertices.size());
     for (auto v : primitive.vertices) {
       if ((vertices.size() & 4095u) == 0)
         checkpoint(canceled);
+      for (const auto& [target, weight] : morphs) {
+        if (!target->p.empty())
+          v.p += target->p[vertices.size()] * weight;
+        if (!target->n.empty())
+          v.n += target->n[vertices.size()] * weight;
+      }
       if (!joints.empty() && v.weights[0] + v.weights[1] + v.weights[2] + v.weights[3] > 0) {
         Vec3 p, n;
         for (int i = 0; i < 4; ++i) {
@@ -1251,7 +1327,7 @@ Model::Model(std::vector<uint8_t> bytes, const Canceled& canceled)
       }
     }
   std::size_t texturesRemaining = std::count(usedImages.begin(), usedImages.end(), true);
-  std::size_t budget = kMaxTextureBytes, triangles = 0, vertices = 0;
+  std::size_t budget = kMaxTextureBytes, triangles = 0, vertices = 0, morphVertices = 0;
   for (std::size_t i = 0; i < sceneNodes.size(); ++i) {
     checkpoint(canceled);
     const int id = sceneNodes[i];
@@ -1274,7 +1350,8 @@ Model::Model(std::vector<uint8_t> bytes, const Canceled& canceled)
         vertices += positions->count;
         ids.push_back(out.primitives.size());
         out.primitives.push_back(
-          readPrimitive(out, primitive, textureIds, images, budget, texturesRemaining));
+          readPrimitive(out, primitive, textureIds, images, budget, texturesRemaining,
+                        morphVertices));
       }
     }
     for (auto primitive : ids) {
@@ -1341,12 +1418,13 @@ int duration(const Settings& settings)
 std::vector<Sample> samples(const Settings& s)
 {
   const int total = duration(s);
-  require(total > 0 && s.fps >= 1 && s.fps <= 60 && s.exportFrames >= 0 && s.exportFrames <= 256,
+  require(total > 0 && s.fps >= 1 && s.fps <= 60 && s.exportFrames >= 0 &&
+            s.exportFrames <= kMaxBakeFrames,
           "easymetric_model.issue_set_a_valid_animation_range_and_frame_rate");
   const int n = s.exportFrames > 0 ?
                   s.exportFrames :
                   int(std::max(1.0, std::ceil(total * double(s.fps) / 1000)));
-  require(n <= 256 && s.width >= kMinSize && s.width <= kMaxSize && s.height >= kMinSize &&
+  require(n <= kMaxBakeFrames && s.width >= kMinSize && s.width <= kMaxSize && s.height >= kMinSize &&
             s.height <= kMaxSize && std::size_t(n) * s.width * s.height * 4 <= 128 * 1024 * 1024,
           "easymetric_model.issue_a_bake_may_contain_at_most_256_frames_and_128");
   std::vector<Sample> result;
@@ -1369,7 +1447,7 @@ void Model::validate(const Settings& s) const
   require(s.clip >= -1 && s.clip < int(clips().size()) && s.start >= 0 && s.end > s.start &&
             s.end <= (s.clip < 0 ? kMaxDuration : clips()[s.clip].duration) && s.speed >= 0.25f &&
             s.speed <= 4 && s.fps >= 1 && s.fps <= 60 && s.exportFrames >= 0 &&
-            s.exportFrames <= 256,
+            s.exportFrames <= kMaxBakeFrames,
           "easymetric_model.issue_invalid_animation_settings");
   require(finite(s.orientation) && finite(s.target) && std::isfinite(s.heading) &&
             std::isfinite(s.yaw) && std::isfinite(s.pitch) && std::abs(s.pitch) <= 75 &&
@@ -1999,7 +2077,12 @@ void Model::fit(Settings& s, bool sequence, const Canceled& canceled) const
   };
   if (sequence) {
     const int total = duration(s);
-    const auto seq = samples(s);
+    // A clip too long to bake in one go can still be looked at and trimmed.
+    Settings sampled = s;
+    sampled.width = sampled.height = kMinSize;
+    if (total * double(s.fps) / 1000 > kMaxBakeFrames)
+      sampled.exportFrames = kMaxBakeFrames;
+    const auto seq = samples(sampled);
     for (const auto& sample : seq)
       include(sample.time, false);
     const int dense = std::max(int(seq.size()), 32);

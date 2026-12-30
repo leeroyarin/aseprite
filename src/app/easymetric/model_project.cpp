@@ -362,6 +362,12 @@ std::string assetName(const Props& asset)
   return field<std::string>(asset, "name");
 }
 
+std::string assetSource(const Props& asset)
+{
+  const auto* source = find<std::string>(asset, "source");
+  return source ? *source : std::string();
+}
+
 std::vector<uint8_t> decodeAsset(const Props& asset)
 {
   if (integerProperty(asset, "version") != kVersion)
@@ -387,7 +393,7 @@ std::vector<uint8_t> decodeAsset(const Props& asset)
   return result;
 }
 
-Props encodeAsset(const std::string& name, const Model& model)
+Props encodeAsset(const std::string& name, const Model& model, const std::string& source)
 {
   const auto& bytes = model.bytes();
   doc::UserData::Vector chunks;
@@ -398,13 +404,16 @@ Props encodeAsset(const std::string& name, const Model& model)
                         encoded);
     chunks.emplace_back(std::move(encoded));
   }
-  return {
+  Props asset{
     { "version", int32_t(kVersion)      },
     { "id",      base::Uuid::Generate() },
     { "name",    name                   },
     { "size",    int32_t(bytes.size())  },
     { "glb",     std::move(chunks)      }
   };
+  if (!source.empty())
+    asset["source"] = source;
+  return asset;
 }
 
 std::string savedSettings(const doc::Sprite& sprite)

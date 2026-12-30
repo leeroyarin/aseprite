@@ -33,8 +33,12 @@ bool hasEmbeddedModel(const doc::Sprite& sprite);
 const doc::UserData::Properties* embeddedModel(const doc::Sprite& sprite);
 base::Uuid assetId(const doc::UserData::Properties& asset);
 std::string assetName(const doc::UserData::Properties& asset);
+// The .blend file a Blender import came from; empty for other models.
+std::string assetSource(const doc::UserData::Properties& asset);
 std::vector<uint8_t> decodeAsset(const doc::UserData::Properties& asset);
-doc::UserData::Properties encodeAsset(const std::string& name, const Model& model);
+doc::UserData::Properties encodeAsset(const std::string& name,
+                                      const Model& model,
+                                      const std::string& source = {});
 
 std::string savedSettings(const doc::Sprite& sprite);
 Settings decodeSettings(const std::string& source);
